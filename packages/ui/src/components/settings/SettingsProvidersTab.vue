@@ -45,6 +45,11 @@ function acpInstallHintFor(provider: ProviderStatus): string {
 const acpLaunchByProvider = reactive<
   Record<string, { command: string; args_text: string; env_text: string }>
 >({});
+const acpLaunchOpen = reactive<Record<string, boolean>>({});
+
+function toggleAcpLaunch(providerId: string) {
+  acpLaunchOpen[providerId] = !acpLaunchOpen[providerId];
+}
 
 function acpLaunchFor(providerId: string): { command: string; args_text: string; env_text: string } {
   if (!acpLaunchByProvider[providerId]) {
@@ -132,11 +137,11 @@ function usageWindowOptions(usage: ProviderUsageStatus): CatSelectOption[] {
       <p class="settings-sub">{{ t('keysAreEncryptedLocallyAES256') }}</p>
     </div>
     <div class="card-actions">
-      <CatButton variant="secondary" size="sm" :loading="usageLoading" @click="refreshProviderUsage(true)">
+      <CatButton variant="ghost" size="sm" :loading="usageLoading" @click="refreshProviderUsage(true)">
         <CatIcon v-if="!usageLoading" name="refresh" :size="13" />
         {{ usageLoading ? t('loadingLimits') : t('refreshLimits') }}
       </CatButton>
-      <CatButton variant="secondary" size="sm" :loading="modelsLoading" @click="refreshModels(true)">
+      <CatButton variant="ghost" size="sm" :loading="modelsLoading" @click="refreshModels(true)">
         <CatIcon v-if="!modelsLoading" name="refresh" :size="13" />
         {{ modelsLoading ? t('refreshing') : t('refreshModels') }}
       </CatButton>
@@ -218,48 +223,63 @@ function usageWindowOptions(usage: ProviderUsageStatus): CatSelectOption[] {
     </div>
 
     <div v-else-if="isAcpProvider(provider)" class="field-grid">
-      <div class="provider-sub mono">
-        {{
-          provider.configured
-            ? `${t('connectedModels')}: ${modelCountFor(provider.id)}`
-            : acpInstallHintFor(provider)
-        }}
+      <div class="provider-acp-meta">
+        <div class="provider-acp-lines">
+          <div class="provider-sub mono">
+            {{
+              provider.configured
+                ? `${t('connectedModels')}: ${modelCountFor(provider.id)}`
+                : acpInstallHintFor(provider)
+            }}
+          </div>
+          <div class="provider-sub mono" :class="{ 'provider-auth-warn': acpAuthWarn(provider) }">
+            {{ acpAuthText(provider) }}
+          </div>
+        </div>
+        <div class="card-actions">
+          <CatButton variant="secondary" size="sm" @click="workspace.checkAcpAuth(provider.id, true)">
+            {{ t('checkSignIn') }}
+          </CatButton>
+          <CatButton
+            variant="ghost"
+            size="sm"
+            :aria-expanded="Boolean(acpLaunchOpen[provider.id])"
+            @click="toggleAcpLaunch(provider.id)"
+          >
+            <CatIcon :name="acpLaunchOpen[provider.id] ? 'chevron-down' : 'chevron-right'" :size="12" />
+            {{ t('launchCommand') }}
+          </CatButton>
+        </div>
       </div>
-      <div class="provider-sub mono" :class="{ 'provider-auth-warn': acpAuthWarn(provider) }">
-        {{ acpAuthText(provider) }}
-      </div>
-      <div class="card-actions">
-        <CatButton variant="secondary" size="sm" @click="workspace.checkAcpAuth(provider.id, true)">
-          {{ t('checkSignIn') }}
-        </CatButton>
-      </div>
-      <CatInput
-        v-model="acpLaunchFor(provider.id).command"
-        :label="t('launchCommand')"
-        size="sm"
-        mono
-        :placeholder="t('commandBlankForProviderPATH')"
-      />
-      <CatTextarea
-        v-model="acpLaunchFor(provider.id).args_text"
-        :rows="3"
-        mono
-        :placeholder="t('argumentsOnePerLineBlankFor')"
-      />
-      <CatTextarea
-        v-model="acpLaunchFor(provider.id).env_text"
-        :rows="3"
-        mono
-        :placeholder="t('environmentOneKEYVALUEPerLine')"
-      />
-      <div class="card-actions">
-        <CatButton
-          variant="primary"
+      <div v-if="acpLaunchOpen[provider.id]" class="provider-acp-launch">
+        <CatInput
+          v-model="acpLaunchFor(provider.id).command"
+          :label="t('launchCommand')"
           size="sm"
-          @click="workspace.saveAcpLaunch(provider.id, { ...acpLaunchFor(provider.id) })"
-        >
-          {{ t('saveLaunchSettings') }}
-        </CatButton>
+          mono
+          :placeholder="t('commandBlankForProviderPATH')"
+        />
+        <CatTextarea
+          v-model="acpLaunchFor(provider.id).args_text"
+          :rows="2"
+          mono
+          :placeholder="t('argumentsOnePerLineBlankFor')"
+        />
+        <CatTextarea
+          v-model="acpLaunchFor(provider.id).env_text"
+          :rows="2"
+          mono
+          :placeholder="t('environmentOneKEYVALUEPerLine')"
+        />
+        <div class="card-actions">
+          <CatButton
+            variant="primary"
+            size="sm"
+            @click="workspace.saveAcpLaunch(provider.id, { ...acpLaunchFor(provider.id) })"
+          >
+            {{ t('saveLaunchSettings') }}
+          </CatButton>
+        </div>
       </div>
     </div>
 
@@ -334,13 +354,40 @@ function usageWindowOptions(usage: ProviderUsageStatus): CatSelectOption[] {
   color: var(--ds-err);
 }
 
+.provider-acp-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.provider-acp-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.provider-acp-launch {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ds-border-subtle);
+}
+
 .provider-auth-warn {
   color: var(--ds-warn);
 }
 
+.provider-card-head :deep(.cat-badge) {
+  border-color: transparent;
+}
+
 .provider-usage-block {
   margin-top: 4px;
-  padding-top: 8px;
+  padding-top: 10px;
   border-top: 1px solid var(--ds-border-subtle);
   display: flex;
   flex-direction: column;
@@ -357,7 +404,7 @@ function usageWindowOptions(usage: ProviderUsageStatus): CatSelectOption[] {
 .provider-usage-prefs {
   margin-top: 2px;
   padding-top: 8px;
-  border-top: 1px dashed var(--ds-border-subtle);
+  border-top: 1px solid var(--ds-border-subtle);
   display: flex;
   flex-direction: column;
   gap: 6px;

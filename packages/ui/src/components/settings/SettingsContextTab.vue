@@ -100,16 +100,6 @@ const budgetLabel = computed(() =>
     />
   </div>
 
-  <div class="ctx-prompts">
-    <CatTextarea
-      v-model="globalSystemPrompt"
-      size="sm"
-      :rows="4"
-      :label="t('globalSystemPrompt')"
-      :placeholder="t('globalSystemPromptPlaceholder')"
-    />
-  </div>
-
   <div class="field-grid--2">
     <CatInput
       :model-value="compactLimit"
@@ -161,6 +151,16 @@ const budgetLabel = computed(() =>
     />
   </div>
 
+  <div class="ctx-prompts">
+    <CatTextarea
+      v-model="globalSystemPrompt"
+      size="sm"
+      :rows="4"
+      :label="t('globalSystemPrompt')"
+      :placeholder="t('globalSystemPromptPlaceholder')"
+    />
+  </div>
+
   <div class="ctx-footer">
     <CatButton variant="primary" size="sm" @click="saveCompaction">{{ t('save') }}</CatButton>
     <span v-if="compactStatus" class="ctx-status">{{ compactStatus }}</span>
@@ -193,11 +193,12 @@ const budgetLabel = computed(() =>
 .ctx-project-prompt {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 
+.ctx-prompts,
 .ctx-project-prompt {
-  padding-top: 12px;
+  padding-top: 14px;
   border-top: 1px solid var(--ds-border-subtle);
 }
 

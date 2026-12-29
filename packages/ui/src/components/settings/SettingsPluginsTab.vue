@@ -210,6 +210,24 @@ const pluginScopesLoading = ref<Record<string, boolean>>({});
 const pluginScopesBusy = ref('');
 const shellRoBindsDraft = ref<Record<string, string>>({});
 const shellRoBindsSaved = ref<Record<string, boolean>>({});
+const copiedScopeId = ref('');
+
+function shortScopeId(id: string): string {
+  if (!id || id.length <= 18) return id;
+  return `${id.slice(0, 12)}…${id.slice(-4)}`;
+}
+
+async function copyScopeId(id: string) {
+  try {
+    await navigator.clipboard?.writeText(id);
+    copiedScopeId.value = id;
+    setTimeout(() => {
+      if (copiedScopeId.value === id) copiedScopeId.value = '';
+    }, 1500);
+  } catch {
+    // Ignore clipboard unavailability in headless / non-HTTPS environments.
+  }
+}
 
 function shellRoBindsFromGrant(grant: PluginScopeGrant): string {
   const raw = grant.config?.ro_binds;
@@ -503,7 +521,9 @@ async function savePluginSettings(info: ExtendedPluginInfo) {
         </div>
         <div v-if="info.capabilities.length" class="plugin-detail-row">
           <span class="plugin-detail-label">{{ t('permissions') }}</span>
-          <span class="mono plugin-detail-value">{{ info.capabilities.join(' · ') }}</span>
+          <span class="plugin-detail-chips">
+            <span v-for="cap in info.capabilities" :key="cap" class="mono plugin-cap-tag">{{ cap }}</span>
+          </span>
         </div>
         <div v-if="requiresOf(info).length" class="plugin-detail-row">
           <span class="plugin-detail-label">{{ t('requiresLabel') }}</span>
@@ -542,14 +562,25 @@ async function savePluginSettings(info: ExtendedPluginInfo) {
             class="plugin-scope-card"
           >
             <div class="plugin-scope-head">
-              <span class="plugin-scope-title">
-                <strong>{{ scope.label || scope.scope_id }}</strong>
-                <span class="mono plugin-scope-id">{{ scope.scope_id }} · v{{ scope.grants_version }}</span>
-                <CatBadge v-if="scope.revoked_at" tone="err">{{ t('scopesRevoked') }}</CatBadge>
-              </span>
+              <div class="plugin-scope-identity">
+                <div class="plugin-scope-name-row">
+                  <strong class="plugin-scope-name">{{ scope.label || shortScopeId(scope.scope_id) }}</strong>
+                  <span class="mono plugin-scope-ver">v{{ scope.grants_version }}</span>
+                  <CatBadge v-if="scope.revoked_at" tone="err">{{ t('scopesRevoked') }}</CatBadge>
+                </div>
+                <button
+                  type="button"
+                  class="mono plugin-scope-id-btn"
+                  :title="scope.scope_id"
+                  @click="copyScopeId(scope.scope_id)"
+                >
+                  {{ copiedScopeId === scope.scope_id ? 'copied' : shortScopeId(scope.scope_id) }}
+                </button>
+              </div>
               <CatButton
                 v-if="!scope.revoked_at"
-                variant="secondary"
+                class="plugin-scope-revoke-btn"
+                variant="ghost"
                 size="sm"
                 :disabled="pluginScopesBusy === scope.scope_id"
                 @click="revokeWholeScope(info.id, scope.scope_id)"
@@ -566,9 +597,12 @@ async function savePluginSettings(info: ExtendedPluginInfo) {
                 <div class="plugin-scope-grant-row">
                   <span class="mono plugin-scope-grant-text">{{ scopeGrantSummary(grant) }}</span>
                   <span class="plugin-scope-grant-actions">
-                    <CatBadge :tone="riskTone(scopeGrantRisk(grant))">{{ scopeGrantRisk(grant) }}</CatBadge>
+                    <CatBadge class="plugin-scope-risk" :tone="riskTone(scopeGrantRisk(grant))">
+                      {{ scopeGrantRisk(grant) }}
+                    </CatBadge>
                     <CatButton
                       v-if="!scope.revoked_at"
+                      class="plugin-scope-revoke-grant"
                       variant="ghost"
                       size="sm"
                       :disabled="pluginScopesBusy === grant.id"
@@ -745,13 +779,11 @@ async function savePluginSettings(info: ExtendedPluginInfo) {
   flex-direction: column;
   gap: 8px;
   margin-top: 8px;
-  padding-top: 8px;
+  padding-top: 10px;
   border-top: 1px solid var(--ds-border-subtle);
 }
 
-.plugin-scopes-head,
-.plugin-scope-head,
-.plugin-scope-grant-row {
+.plugin-scopes-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -761,62 +793,167 @@ async function savePluginSettings(info: ExtendedPluginInfo) {
 .plugin-scope-card {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px 10px;
-  border: 1px solid var(--ds-border);
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--ds-border-subtle);
   border-radius: var(--ds-radius-md);
-  background: var(--ds-bg);
+  background: var(--ds-bg-panel);
+  min-width: 0;
 }
 
-.plugin-scope-title,
-.plugin-scope-grant-actions {
+.plugin-scope-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.plugin-scope-identity {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.plugin-scope-name-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
   min-width: 0;
 }
 
-.plugin-scope-id,
-.plugin-scope-grant-text {
-  font-size: var(--ds-text-xs);
+.plugin-scope-name {
+  font-size: var(--ds-text-sm);
+  font-weight: 600;
+  color: var(--ds-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plugin-scope-ver {
+  font-size: 10.5px;
+  color: var(--ds-text-dim);
+}
+
+.plugin-scope-id-btn {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ds-text-dim);
+  font-size: 11px;
+  line-height: 1.3;
+  cursor: pointer;
+  transition: color var(--ds-dur-fast) var(--ds-ease);
+}
+
+.plugin-scope-id-btn:hover {
   color: var(--ds-text-muted);
-  word-break: break-word;
+}
+
+.plugin-scope-revoke-btn {
+  flex: none;
+  color: var(--ds-text-dim);
+}
+
+.plugin-scope-revoke-btn:hover:not(:disabled) {
+  color: var(--ds-err);
+  background: var(--ds-err-soft);
 }
 
 .plugin-scope-grants {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--ds-border-subtle);
+  min-width: 0;
 }
 
 .plugin-scope-grant-item {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
+}
+
+.plugin-scope-grant-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 2px 0;
+  min-width: 0;
+}
+
+.plugin-scope-grant-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-top: 2px;
+  font-size: var(--ds-text-xs);
+  line-height: 1.45;
+  color: var(--ds-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.plugin-scope-grant-actions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.plugin-scope-risk {
+  height: 18px;
+  padding: 0 6px;
+  font-size: 10.5px;
+  border-color: transparent;
+}
+
+.plugin-scope-revoke-grant {
+  flex: none;
+  height: 22px;
+  padding: 0 6px;
+  font-size: 11px;
+  color: var(--ds-text-dim);
+}
+
+.plugin-scope-revoke-grant:hover:not(:disabled) {
+  color: var(--ds-err);
+  background: var(--ds-err-soft);
 }
 
 .plugin-scope-shell-binds {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 6px 8px;
-  border: 1px solid var(--ds-border-subtle);
-  border-radius: var(--ds-radius-sm);
-  background: var(--ds-bg-panel);
+  gap: 6px;
+  margin-top: 2px;
+  padding: 4px 0 2px 10px;
+  border-left: 2px solid var(--ds-border);
+  background: transparent;
 }
 
 .plugin-scope-binds-input {
   width: 100%;
   box-sizing: border-box;
   min-height: 44px;
-  padding: 5px 8px;
-  border: 1px solid var(--ds-border);
+  padding: 6px 8px;
+  border: 1px solid var(--ds-border-subtle);
   border-radius: var(--ds-radius-sm);
   background: var(--ds-bg);
   color: var(--ds-text);
   font-size: var(--ds-text-xs);
   line-height: 1.4;
-  resize: vertical;
+  resize: none;
+}
+
+.plugin-scope-binds-input:focus {
+  outline: none;
+  border-color: var(--ds-border);
 }
 
 .plugin-scope-binds-actions {
@@ -855,7 +992,7 @@ async function savePluginSettings(info: ExtendedPluginInfo) {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 9px 12px;
+  padding: 10px 12px;
   transition: background-color var(--ds-dur-fast) var(--ds-ease);
 }
 
@@ -894,7 +1031,15 @@ async function savePluginSettings(info: ExtendedPluginInfo) {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 5px;
+}
+
+.plugin-title :deep(.cat-badge) {
+  height: 18px;
+  padding: 0 6px;
+  font-size: 10.5px;
+  font-weight: 500;
+  border-color: transparent;
 }
 
 .plugin-name {
@@ -923,37 +1068,53 @@ async function savePluginSettings(info: ExtendedPluginInfo) {
 .plugin-details {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px 12px 10px 32px;
+  gap: 8px;
+  padding: 10px 14px 12px 32px;
   border-top: 1px solid var(--ds-border-subtle);
   background: var(--ds-bg-elev);
 }
 
 .plugin-detail-row {
   display: flex;
-  align-items: center;
-  gap: 10px;
+  align-items: flex-start;
+  gap: 12px;
   font-size: var(--ds-text-xs);
   min-width: 0;
 }
 
 .plugin-detail-label {
-  flex: none;
-  width: 72px;
+  flex: 0 0 92px;
+  width: 92px;
+  line-height: 1.5;
   color: var(--ds-text-dim);
 }
 
 .plugin-detail-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  line-height: 1.5;
   color: var(--ds-text-muted);
   word-break: break-word;
-  min-width: 0;
 }
 
 .plugin-detail-chips {
   display: flex;
+  flex: 1 1 auto;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
+}
+
+.plugin-cap-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--ds-radius-sm);
+  background: var(--ds-bg-panel);
+  color: var(--ds-text-muted);
+  font-size: 11px;
+  line-height: 1;
 }
 
 .plugin-consent-intro,

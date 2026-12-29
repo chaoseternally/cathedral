@@ -54,7 +54,7 @@ const { skills, mcpServers } = workspace;
 .skills-list {
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--ds-border);
+  border: 1px solid var(--ds-border-subtle);
   border-radius: var(--ds-radius-md);
   background: var(--ds-bg-panel);
   overflow: hidden;
@@ -65,8 +65,13 @@ const { skills, mcpServers } = workspace;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 8px 12px;
+  padding: 9px 12px;
   border-bottom: 1px solid var(--ds-border-subtle);
+  transition: background-color var(--ds-dur-fast) var(--ds-ease);
+}
+
+.skills-row:hover {
+  background: var(--ds-bg-elev);
 }
 
 .skills-row:last-child {
@@ -95,7 +100,10 @@ const { skills, mcpServers } = workspace;
 
 .skills-row-src {
   flex: none;
-  font-size: var(--ds-text-xs);
-  color: var(--ds-text-muted);
+  padding: 2px 6px;
+  border-radius: var(--ds-radius-sm);
+  background: var(--ds-bg-elev);
+  font-size: 11px;
+  color: var(--ds-text-dim);
 }
 </style>

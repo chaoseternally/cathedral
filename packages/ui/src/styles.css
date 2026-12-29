@@ -2421,8 +2421,8 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
 /* Fixed frame: section switches never resize the window; the viewport resize
    shrinks it via min() so the window always stays fully on screen. */
 .settings-modal {
-  width: min(760px, calc(100vw - 32px));
-  height: min(600px, calc(100vh - 48px));
+  width: min(840px, calc(100vw - 32px));
+  height: min(640px, calc(100vh - 48px));
   max-width: 100%;
   max-height: 100%;
   min-height: 220px;
@@ -2447,20 +2447,20 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 176px minmax(0, 1fr);
+  grid-template-columns: 184px minmax(0, 1fr);
   overflow: hidden;
 }
 
 .settings-nav {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 8px 8px 10px;
+  gap: 12px;
+  padding: 12px 10px 14px;
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
   background: var(--bg-panel);
-  border-right: 1px solid var(--border);
+  border-right: 1px solid var(--border-subtle);
   scrollbar-width: thin;
   scrollbar-color: var(--border-strong) var(--bg-panel);
 }
@@ -2468,14 +2468,14 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
 .snav-group {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
   min-width: 0;
 }
 
 .snav-heading {
   margin: 0;
-  padding: 6px 10px 3px;
-  font-size: 10.5px;
+  padding: 4px 10px 3px;
+  font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -2483,7 +2483,7 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
 }
 
 .snav-group:first-child .snav-heading {
-  padding-top: 2px;
+  padding-top: 0;
 }
 
 .settings-nav::-webkit-scrollbar { width: 7px; }
@@ -2498,7 +2498,7 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
   flex: none;
   min-width: 0;
   border-radius: var(--radius);
-  border: 1px solid transparent;
+  border: 0;
   background: transparent;
   color: var(--text-muted);
   font-size: 12.5px;
@@ -2525,16 +2525,18 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
   color: var(--text);
 }
 
-.snav-btn:hover .snav-icon,
-.snav-btn.active .snav-icon {
-  color: currentColor;
+.snav-btn:hover .snav-icon {
+  color: var(--text-muted);
 }
 
 .snav-btn.active {
   background: var(--bg-active);
-  border-color: var(--border);
   color: var(--text);
   font-weight: 500;
+}
+
+.snav-btn.active .snav-icon {
+  color: var(--accent);
 }
 
 .settings-content {
@@ -2543,10 +2545,10 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
   min-width: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 16px 18px;
+  padding: 20px 24px 24px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
   scrollbar-width: thin;
   scrollbar-color: var(--border-strong) var(--bg-elev);
 }
@@ -2570,18 +2572,22 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .settings-section-head h3 {
   margin: 0;
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 600;
+  letter-spacing: -0.01em;
   color: var(--text);
 }
 
 .settings-sub {
-  margin: 2px 0 0;
+  margin: 3px 0 0;
   font-size: 12px;
+  line-height: 1.45;
   color: var(--text-dim);
 }
 
@@ -2646,10 +2652,10 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
 
 /* Provider Cards */
 .provider-card {
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-subtle);
   border-radius: 8px;
   background: var(--bg-panel);
-  padding: 12px 14px;
+  padding: 14px 16px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -2725,7 +2731,7 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
   gap: 10px;
   padding: 8px 12px;
   border-radius: var(--ds-radius-md);
-  border: 1px solid var(--ds-border);
+  border: 1px solid var(--ds-border-subtle);
   background: var(--ds-bg-panel);
   font-size: 12px;
   color: var(--ds-text-muted);
@@ -2776,17 +2782,20 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
   justify-content: space-between;
   gap: 8px;
   padding: 10px 12px;
-  border-radius: 6px;
-  border: 1px solid var(--border);
+  border-radius: var(--ds-radius-md);
+  border: 1px solid var(--border-subtle);
   background: var(--bg-panel);
   color: var(--text);
+  font-size: 12.5px;
   text-align: left;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
 }
 
-.theme-opt:hover { background: var(--bg-hover); }
-.theme-opt.active { border-color: var(--accent); background: var(--bg-active); }
+.theme-opt:hover { background: var(--bg-hover); border-color: var(--border); }
+.theme-opt.active { border-color: var(--accent); background: var(--bg-active); font-weight: 500; }
 .sw-dots { display: inline-flex; gap: 4px; flex: none; }
-.sw-dot { width: 12px; height: 12px; border-radius: 3px; border: 1px solid rgba(128,128,128,0.35); }
+.sw-dot { width: 11px; height: 11px; border-radius: 50%; border: 1px solid rgba(128,128,128,0.28); }
 
 /* ---------- Workspace File Tree (lazy) ---------- */
 .tree {

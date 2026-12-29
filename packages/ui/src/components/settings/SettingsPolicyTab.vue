@@ -149,13 +149,19 @@ function setEffectLevel(key: EffectKey, level: PermissionLevel | '') {
   gap: 8px;
 }
 
+@media (max-width: 560px) {
+  .policy-presets {
+    grid-template-columns: 1fr;
+  }
+}
+
 .policy-preset-card {
   display: flex;
   flex-direction: column;
   gap: 4px;
   padding: 10px 12px;
   border-radius: var(--ds-radius-md);
-  border: 1px solid var(--ds-border);
+  border: 1px solid var(--ds-border-subtle);
   background: var(--ds-bg-panel);
   color: var(--ds-text);
   text-align: left;
@@ -164,7 +170,7 @@ function setEffectLevel(key: EffectKey, level: PermissionLevel | '') {
 }
 
 .policy-preset-card:hover {
-  border-color: var(--ds-border-strong);
+  border-color: var(--ds-border);
   background: var(--ds-bg-hover);
 }
 
@@ -185,8 +191,15 @@ function setEffectLevel(key: EffectKey, level: PermissionLevel | '') {
   gap: 6px;
 }
 
+.policy-preset-head :deep(.cat-badge) {
+  height: 18px;
+  padding: 0 6px;
+  font-size: 10.5px;
+  border-color: transparent;
+}
+
 .policy-preset-title {
-  font-size: var(--ds-text-base);
+  font-size: var(--ds-text-sm);
   font-weight: 600;
 }
 
@@ -198,7 +211,7 @@ function setEffectLevel(key: EffectKey, level: PermissionLevel | '') {
 
 .settings-save-status {
   margin-left: auto;
-  font-size: var(--ds-text-sm);
+  font-size: var(--ds-text-xs);
   color: var(--ds-ok);
 }
 </style>

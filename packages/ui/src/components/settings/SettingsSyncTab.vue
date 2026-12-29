@@ -35,7 +35,14 @@ watch(includeSecrets, () => {
       <CatIcon name="copy" :size="13" />
       {{ t('copyString') }}
     </CatButton>
-    <CatButton variant="primary" size="sm" @click="applyImport">{{ t('import') }}</CatButton>
+    <CatButton
+      variant="primary"
+      size="sm"
+      :disabled="!syncBundle.trim()"
+      @click="applyImport"
+    >
+      {{ t('import') }}
+    </CatButton>
     <span v-if="syncStatus" class="settings-status-ok">{{ syncStatus }}</span>
   </div>
 </template>
