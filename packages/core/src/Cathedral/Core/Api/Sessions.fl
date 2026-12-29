@@ -26,6 +26,7 @@ import Cathedral.Core.Attachments as Attachments
 import Cathedral.Core.Config as Config
 import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Storage.Messages as MessageStore
+import Cathedral.Core.Storage.SessionQueue as QueueStore
 import Cathedral.Core.Storage.Sessions as SessionStore
 import Cathedral.Core.Hooks as Hooks
 import Cathedral.Core.Http as Http
@@ -463,6 +464,7 @@ let remove_session session_id =
   match SessionStore.delete_session session_id with
   | Err message -> session_error message
   | Ok _ ->
+    let _ = QueueStore.clear_session daemon session_id
     let _ = PluginLifecycle.notify_session_deleted daemon session_id
     let home = Paths.app_home ()
     let _ =

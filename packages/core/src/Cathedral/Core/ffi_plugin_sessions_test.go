@@ -286,7 +286,7 @@ func TestPluginSessionsCrossWorkspaceDenied(t *testing.T) {
 		expectRPCCode(t, result, rpcErr, -32001, tc.method+" cross-workspace")
 	}
 	// The denied send must not have queued anything on the foreign session.
-	if items, err := store.listSessionQueueItems("ses_foreign"); err != nil || len(items) != 0 {
+	if items, err := d.listSessionQueueItems("ses_foreign"); err != nil || len(items) != 0 {
 		t.Fatalf("foreign queue = %+v err=%v, want empty", items, err)
 	}
 	// Unknown sessions are params errors, not permission leaks.
@@ -308,7 +308,7 @@ func TestPluginSessionsSendQueuesThroughValidation(t *testing.T) {
 	if out["ok"] != true || out["status"] != "queued" || out["session_id"] != "ses_own" {
 		t.Fatalf("send result = %v, want queued ok for ses_own", out)
 	}
-	items, err := store.listSessionQueueItems("ses_own")
+	items, err := d.listSessionQueueItems("ses_own")
 	if err != nil || len(items) != 1 || items[0].Content != "please continue" {
 		t.Fatalf("queue items = %+v err=%v, want the sent content queued", items, err)
 	}
@@ -321,7 +321,7 @@ func TestPluginSessionsSendQueuesThroughValidation(t *testing.T) {
 	// instead of queueing a turn the turn shell would reject.
 	result, rpcErr = proc.handleCallback("sessions/send", json.RawMessage(`{"session_id":"ses_nomodel","content":"hi"}`))
 	expectRPCCode(t, result, rpcErr, -32602, "sessions/send invalid model")
-	if items, _ := store.listSessionQueueItems("ses_nomodel"); len(items) != 0 {
+	if items, _ := d.listSessionQueueItems("ses_nomodel"); len(items) != 0 {
 		t.Fatalf("nomodel queue = %+v, want empty", items)
 	}
 }

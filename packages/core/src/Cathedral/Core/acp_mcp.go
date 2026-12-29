@@ -288,7 +288,31 @@ func (s *acpMcpServer) dispatch(ctx context.Context, sess *acpMcpSession, method
 			}
 			return sess.pluginAgent.call(name, rawArgs)
 		}
-		return s.callTool(ctx, sess, name, rawArgs), nil
+		if s.daemon == nil || sess == nil {
+			return s.callTool(ctx, sess, name, rawArgs), nil
+		}
+		turn := s.daemon.activeTurnForSession(sess.sessionID)
+		if turn == nil {
+			return s.callTool(ctx, sess, name, rawArgs), nil
+		}
+		args, _ := json.Marshal(rawArgs)
+		if guard, blocked := turn.mcpLoop.before(name, string(args)); blocked {
+			if guard.final {
+				turn.cancel()
+			}
+			return map[string]any{"isError": true, "content": []map[string]any{{"type": "text", "text": "Repeated call blocked. " + guard.steer("")}}}, nil
+		}
+		result := s.callTool(ctx, sess, name, rawArgs)
+		if guard := turn.mcpLoop.after(name, string(args), "", result); guard.period > 0 {
+			extra := map[string]any{"type": "text", "text": s.daemon.steerQueues.correct(chatQueue(sess.sessionID), guard, "")}
+			switch content := result["content"].(type) {
+			case []map[string]any:
+				result["content"] = append(content, extra)
+			case []any:
+				result["content"] = append(content, extra)
+			}
+		}
+		return result, nil
 	default:
 		return nil, map[string]any{"code": -32601, "message": "method not found: " + method}
 	}

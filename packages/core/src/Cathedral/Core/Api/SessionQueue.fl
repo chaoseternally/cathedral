@@ -1,4 +1,4 @@
-/// /api/sessions/:id/queue: the persistent server-side send queue. Clients
+/// /api/sessions/:id/queue: the in-memory send queue. Clients
 /// upload attachments first (the existing attachments API), so only their
 /// ids travel here. Every mutation broadcasts `queue_updated`; the daemon
 /// drains the head item after a completed turn (SessionTurn), even with no
@@ -138,7 +138,7 @@ let post_collection session_id body =
   | Err message -> Http.ffi_error message
   | Ok _ ->
     match
-      QueueStore.enqueue {
+      QueueStore.enqueue daemon {
         session_id
         content
         attachment_ids
@@ -169,9 +169,14 @@ let handle_collection_live request session_id =
   else
     match request.method with
     | "GET" ->
-      match QueueStore.list_items session_id with
+      match QueueStore.list_items (AppLayer.DaemonHost.daemon ()) session_id with
       | Err message -> Http.error_response 500 message
       | Ok items -> Http.json_response 200 QueueListBody.schema ({ session_id; items })
+    | "DELETE" ->
+      let daemon = AppLayer.DaemonHost.daemon ()
+      let _ = QueueStore.clear_session daemon session_id
+      let _ = QueueStore.broadcast_updated daemon session_id
+      Http.json_response 200 QueueListBody.schema ({ session_id; items = [] })
     | "POST" ->
       match Http.decode_codec queue_request_json request.body with
       | None -> Http.error_response 400 "invalid json"
@@ -202,7 +207,7 @@ let patch_existing session_id existing body =
   with
   | Err message -> Http.ffi_error message
   | Ok _ ->
-    match QueueStore.update_item session_id merged with
+    match QueueStore.write_item daemon "update" merged with
     | Err message -> Http.ffi_error message
     | Ok item ->
       let _ = QueueStore.broadcast_updated daemon session_id
@@ -223,15 +228,15 @@ let handle_item_live request session_id item_id =
       match Http.decode_codec queue_request_json request.body with
       | None -> Http.error_response 400 "invalid json"
       | Some body ->
-        match QueueStore.get_item session_id item_id with
+        match QueueStore.read_item daemon session_id "get" item_id with
         | Err message -> Http.error_response 500 message
         | Ok None -> Http.error_response 404 "queue item not found"
         | Ok (Some existing) -> patch_existing session_id existing body
     | "DELETE" ->
-      match QueueStore.delete_item session_id item_id with
+      match QueueStore.read_item daemon session_id "remove" item_id with
       | Err message -> Http.error_response 500 message
-      | Ok false -> Http.error_response 404 "queue item not found"
-      | Ok true ->
+      | Ok None -> Http.error_response 404 "queue item not found"
+      | Ok (Some _) ->
         let _ = QueueStore.broadcast_updated daemon session_id
         Http.json_response 200 Contract.DeletedBody.schema ({ deleted = item_id })
     | _ -> Http.method_not_allowed
@@ -251,18 +256,10 @@ let promote_existing session_id item =
   let response = TurnApi.steer_payload daemon session_id payload
   let status = response |> Option.map .status |> Option.with_default 500
   if status == 202 || status == 201 then
+    let _ = QueueStore.ack daemon item
     response
   else
-    // The steer was refused before anything launched: the item goes back
-    // to the tail so the user keeps their message.
-    let _ =
-      QueueStore.enqueue {
-        session_id
-        content = item.content
-        attachment_ids = item.attachment_ids
-        skills = item.skills
-        references = item.references
-      }
+    let _ = QueueStore.write_item daemon "restore" item
     let _ = QueueStore.broadcast_updated daemon session_id
     response
 
@@ -278,16 +275,12 @@ let handle_promote_live request session_id item_id =
   else
     match request.method with
     | "POST" ->
-      match QueueStore.get_item session_id item_id with
+      match QueueStore.read_item daemon session_id "force" item_id with
       | Err message -> Http.error_response 500 message
       | Ok None -> Http.error_response 404 "queue item not found"
       | Ok (Some item) ->
-        match QueueStore.delete_item session_id item_id with
-        | Err message -> Http.error_response 500 message
-        | Ok false -> Http.error_response 404 "queue item not found"
-        | Ok true ->
-          let _ = QueueStore.broadcast_updated daemon session_id
-          promote_existing session_id item
+        let _ = QueueStore.broadcast_updated daemon session_id
+        promote_existing session_id item
     | _ -> Http.method_not_allowed
 
 /// Compatibility wrappers for sibling-owned callers that still pass the

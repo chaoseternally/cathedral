@@ -27,10 +27,11 @@ import (
 // ============================================================================
 
 type activeTurn struct {
-	id     string
-	ctx    context.Context
-	cancel context.CancelFunc
-	done   chan struct{}
+	mcpLoop mcpLoopGuard
+	id      string
+	ctx     context.Context
+	cancel  context.CancelFunc
+	done    chan struct{}
 	// live is the latest merged streaming draft, published on every delta
 	// ahead of the throttled DB checkpoint, so a reload/reconnect snapshot
 	// has no gap behind the last broadcast delta. Guarded by liveMu; the
@@ -54,6 +55,7 @@ type activeTurn struct {
 // it and starts the new turn. References keep the turn-request wire shape
 // (`kind`/`target`).
 type steerRequest struct {
+	next          *steerRequest
 	Content       string   `json:"content"`
 	AttachmentIDs []string `json:"attachment_ids"`
 	Skills        []string `json:"skills"`
@@ -138,11 +140,12 @@ type cathedralDaemon struct {
 	btwMu        sync.Mutex
 	btwTurns     map[string]*btwTurn
 	btwTurnsByID map[string]*btwTurn
-	// pendingSteers holds at most one not-yet-launched steer payload per
+	// pendingSteers holds the first forced payload per
 	// session (keyed by session, not by turn, so it survives the steered
 	// turn's unregistration in endTurnByID until the post-turn drain in
 	// Flick takes and launches it). Guarded by turnsMu.
 	pendingSteers map[string]*steerRequest
+	steerQueues   steerStore
 	// turnDrainCallback is the Flick post-turn drain (steer/queue launch)
 	// registered at startup; the detached-turn supervisor runs it after a
 	// turn settles. Guarded by turnsMu; nil until registered.
@@ -2157,6 +2160,9 @@ func ffiCreateDaemon(_ *flickrt.Fiber, storeVal, staticVal, workspaceVal, fakeVa
 		preparingCompactions: map[string]bool{},
 		compacting:           map[string]bool{},
 		idleCompactStop:      make(chan struct{}),
+	}
+	if err := d.loadLegacyQueue(); err != nil {
+		fmt.Fprintf(os.Stderr, "cathedral: legacy queue remains on disk: %v\n", err)
 	}
 	d.plugins = newPluginPool(d)
 	d.watcher = newWorkspaceWatcher(d)

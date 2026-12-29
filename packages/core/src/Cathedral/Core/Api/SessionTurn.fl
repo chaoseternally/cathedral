@@ -1037,7 +1037,7 @@ launch_queued_first_live :
   Unit
 let launch_queued_first_live session_id =
   let daemon = AppLayer.DaemonHost.daemon ()
-  match QueueStore.take_first session_id with
+  match QueueStore.read_item daemon session_id "take" "" with
   | Err _ -> ()
   | Ok None -> ()
   | Ok (Some item) ->
@@ -1050,22 +1050,15 @@ let launch_queued_first_live session_id =
         references = item.references
       }
     if status == 202 || status == 201 then
-      ()
+      QueueStore.ack daemon item
     else
-      let _ =
-        QueueStore.enqueue {
-          session_id
-          content = item.content
-          attachment_ids = item.attachment_ids
-          skills = item.skills
-          references = item.references
-        }
+      let _ = QueueStore.write_item daemon "restore" item
       let _ = QueueStore.broadcast_updated daemon session_id
       ()
 
 /// Runs after a detached turn settles (`finish_turn` already persisted the
 /// reply and advanced the head, and `end_turn` unregistered the turn):
-/// a pending steer always launches next; otherwise the persistent queue
+/// a pending steer always launches next; otherwise the in-memory queue
 /// drains only after a completed turn — a turn the user stopped stays
 /// stopped, with its partial reply preserved.
 drain_after_turn_live :
@@ -1081,8 +1074,20 @@ let drain_after_turn_live session_id assistant_id =
       if status == 202 || status == 201 then
         ()
       else
-        let _ = SessionHost.SessionHost.queue_steer session_id raw 0
-        ()
+        if SessionHost.SessionHost.queue_steer session_id raw 0 then
+          ()
+        else
+          // No active turn can retry the force. Keep it visible for manual retry.
+          let daemon = AppLayer.DaemonHost.daemon ()
+          let _ =
+            QueueStore.enqueue daemon {
+              session_id
+              content = payload.content
+              attachment_ids = payload.attachment_ids
+              skills = payload.skills
+              references = payload.references
+            }
+          QueueStore.broadcast_updated daemon session_id
     | None -> ()
   | None ->
     if assistant_status session_id assistant_id == "done" then launch_queued_first_live session_id

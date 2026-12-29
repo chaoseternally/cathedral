@@ -21,14 +21,13 @@ func queueRef(kind, target string) struct {
 }
 
 func TestSessionQueueStoreCRUDOrderAndTake(t *testing.T) {
-	store := newCheckpointTestStore(t)
-	seedCheckpointSession(t, store, "msg_user")
+	store := &cathedralDaemon{}
 
 	first, err := store.enqueueSessionQueueItem(sessionQueueRecord{
 		SessionID: "ses_1", Content: "first",
 		AttachmentIDs: []string{"att_1"},
 		Skills:        []string{"review"},
-		References:    []struct {
+		References: []struct {
 			Kind   string `json:"kind"`
 			Target string `json:"target"`
 		}{queueRef("file", "a.txt")},
@@ -74,19 +73,14 @@ func TestSessionQueueStoreCRUDOrderAndTake(t *testing.T) {
 }
 
 func TestSessionQueueClearedWithSession(t *testing.T) {
-	store := newCheckpointTestStore(t)
-	seedCheckpointSession(t, store, "msg_user")
+	store := &cathedralDaemon{}
 	if _, err := store.enqueueSessionQueueItem(sessionQueueRecord{SessionID: "ses_1", Content: "queued"}); err != nil {
 		t.Fatalf("enqueue: %v", err)
 	}
-	// The explicit clear mirrors what Flick's delete_session does; the
-	// FK cascade must agree when the row goes through SQL directly.
-	if _, err := store.db.Exec("DELETE FROM sessions WHERE id = ?", "ses_1"); err != nil {
-		t.Fatalf("delete session: %v", err)
-	}
+	store.clearSessionQueue("ses_1")
 	items, err := store.listSessionQueueItems("ses_1")
 	if err != nil || len(items) != 0 {
-		t.Fatalf("queue after session delete = %+v err=%v, want empty (cascade)", items, err)
+		t.Fatalf("queue after session delete = %+v err=%v, want empty", items, err)
 	}
 	if err := store.clearSessionQueue("ses_1"); err != nil {
 		t.Fatalf("clear on empty queue: %v", err)
@@ -336,5 +330,98 @@ func TestACPCancelDrainPreservesLateFrames(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("tool call lost in drain: %+v", tracker.snapshotLogs())
+	}
+}
+
+func TestSteerIsolationAndConcurrentForce(t *testing.T) {
+	var s steerStore
+	user := steerKey{"p", "bots", "chat", "user"}
+	system := user
+	system.source = "system"
+	var second string
+	for _, text := range []string{"A", "B", "C"} {
+		v, _, _ := s.apply(user, "enqueue", "", sessionQueueRecord{Content: text})
+		if text == "B" {
+			second = v.ID
+		}
+	}
+	s.apply(system, "enqueue", "", sessionQueueRecord{Content: "hidden"})
+	for _, other := range []steerKey{system, {"other", "bots", "chat", "user"}, {"p", "other", "chat", "user"}, chatQueue("chat")} {
+		if _, _, ok := s.apply(other, "force", second, sessionQueueRecord{}); ok {
+			t.Fatal("cross-scope claim")
+		}
+	}
+	done := make(chan bool, 2)
+	for range 2 {
+		go func() {
+			v, _, ok := s.apply(user, "force", second, sessionQueueRecord{})
+			done <- ok && v.Content == "B"
+		}()
+	}
+	if <-done == <-done {
+		t.Fatal("expected one winner")
+	}
+	if s.correct(user, nativeLoop{period: 1, rounds: 5}, "original") == "original" {
+		t.Fatal("no correction")
+	}
+	_, q, _ := s.apply(user, "list", "", sessionQueueRecord{})
+	if len(q) != 2 || q[0].Content != "A" || q[1].Content != "C" {
+		t.Fatal(q)
+	}
+	s.apply(user, "clear", "", sessionQueueRecord{})
+	_, q, _ = s.apply(system, "list", "", sessionQueueRecord{})
+	if len(q) != 1 || q[0].Content != "hidden" {
+		t.Fatal(q)
+	}
+}
+
+func TestMCPGuardPerTurn(t *testing.T) {
+	var g mcpLoopGuard
+	for i := 1; i <= 5; i++ {
+		guard := g.after("grep", "{}", "same", nil)
+		if (guard.period > 0) != (i == 5) {
+			t.Fatal(i)
+		}
+	}
+	if _, ok := g.before("read", "{}"); ok {
+		t.Fatal("unrelated action denied")
+	}
+	if guard, ok := g.before("grep", "{}"); !ok || guard.final {
+		t.Fatal("first denial")
+	}
+	if guard, ok := g.before("grep", "{}"); !ok || !guard.final {
+		t.Fatal("persistent loop")
+	}
+	var fresh mcpLoopGuard
+	for i := 0; i < 25; i++ {
+		if fresh.after("grep", "{}", string(rune('a'+i)), nil).period > 0 {
+			t.Fatal("progress blocked")
+		}
+	}
+}
+
+func TestSteerRestoreClaim(t *testing.T) {
+	var s steerStore
+	key := steerKey{"p", "bots", "session", "user"}
+	var id string
+	for _, text := range []string{"A", "B", "C"} {
+		item, _, _ := s.apply(key, "enqueue", "", sessionQueueRecord{Content: text})
+		if text == "B" {
+			id = item.ID
+		}
+	}
+	item, _, ok := s.apply(key, "force", id, sessionQueueRecord{})
+	if !ok {
+		t.Fatal("claim failed")
+	}
+	if _, _, ok = s.apply(key, "restore", "", item); !ok {
+		t.Fatal("restore failed")
+	}
+	if _, _, ok = s.apply(key, "restore", "", item); ok {
+		t.Fatal("duplicate restore accepted")
+	}
+	_, q, _ := s.apply(key, "list", "", sessionQueueRecord{})
+	if len(q) != 3 || q[0].Content != "A" || q[1].ID != id || q[2].Content != "C" {
+		t.Fatal(q)
 	}
 }

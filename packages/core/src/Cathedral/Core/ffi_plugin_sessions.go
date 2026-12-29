@@ -412,7 +412,7 @@ func (p *pluginProcess) pluginSessionsMessages(in pluginSessionParams) (any, *pl
 	return map[string]any{"messages": messages}, nil
 }
 
-// pluginSessionsSend queues one user turn through the persistent session
+// pluginSessionsSend queues one user turn through the in-memory session
 // queue (Storage.SessionQueue). The queued item is launched by Flick's
 // SessionTurn drain through the normal turn shell — model validation,
 // the before_agent_start hook, compaction, policy-gated tools — exactly
@@ -442,7 +442,7 @@ func (p *pluginProcess) pluginSessionsSend(in pluginSessionParams) (any, *plugin
 			Target string `json:"target"`
 		}{Kind: ref.Kind, Target: ref.Target})
 	}
-	item, err := p.daemon.store.enqueueSessionQueueItem(sessionQueueRecord{
+	item, err := p.daemon.enqueueSessionQueueItem(sessionQueueRecord{
 		SessionID:     sessionID,
 		Content:       content,
 		AttachmentIDs: in.AttachmentIDs,
@@ -465,7 +465,7 @@ func (p *pluginProcess) broadcastPluginQueueUpdated(sessionID string) {
 	if p.daemon == nil || p.daemon.hub == nil || p.daemon.store == nil {
 		return
 	}
-	items, err := p.daemon.store.listSessionQueueItems(sessionID)
+	items, err := p.daemon.listSessionQueueItems(sessionID)
 	if err != nil {
 		return
 	}

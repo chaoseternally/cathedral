@@ -131,6 +131,7 @@ let callback id method raw permissions =
     | "ws/emit" -> dispatch method
     | "agents/capabilities"
       | "agents/run"
+      | "agents/steer"
       | "agents/cancel"
       | "agents/poll"
       | "agents/tool_result"

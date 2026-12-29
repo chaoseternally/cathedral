@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -410,7 +411,7 @@ func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, p
 		var guard nativeLoop
 		if withTools {
 			guard = detectNativeLoop(history)
-			systemPrompt = guard.steer(systemPrompt)
+			systemPrompt = d.steerQueues.correct(chatQueue(sessionID), guard, systemPrompt)
 			if guard.final {
 				toolPayload = nil
 				withTools = false
@@ -1015,4 +1016,39 @@ func (g nativeLoop) steer(prompt string) string {
 		return prompt
 	}
 	return prompt + fmt.Sprintf("\nThe last %d tool batches repeated a %d-batch pattern with unchanged results. Review the arguments and results already in the transcript. Do not repeat that pattern. Choose a different approach or answer from the evidence.", g.rounds, g.period)
+}
+
+// One window per active turn, including when an ACP transport is reused.
+// MCP can issue concurrent calls. Never hold the mutex across tool execution.
+type mcpLoopGuard struct {
+	mu   sync.Mutex
+	rows []messageRecord
+}
+
+func (g *mcpLoopGuard) record(tc toolCallLog) nativeLoop {
+	if len(g.rows) == 14 {
+		copy(g.rows, g.rows[1:])
+		g.rows = g.rows[:13]
+	}
+	g.rows = append(g.rows, messageRecord{Author: "assistant", ToolCalls: []toolCallLog{tc}})
+	return detectNativeLoop(g.rows)
+}
+func (g *mcpLoopGuard) before(name, args string) (nativeLoop, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	guard := detectNativeLoop(g.rows)
+	if guard.final {
+		return guard, true
+	}
+	if !guard.denies(name, args) {
+		return guard, false
+	}
+	return g.record(toolCallLog{Tool: name, Status: "loop_blocked"}), true
+}
+func (g *mcpLoopGuard) after(name, args, out string, extra any) nativeLoop {
+	raw, _ := json.Marshal(extra)
+	digest := sha256.Sum256([]byte(out))
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.record(toolCallLog{Tool: name, Arguments: args, Output: fmt.Sprintf("%x%x", digest, sha256.Sum256(raw))})
 }

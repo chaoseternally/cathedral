@@ -44,6 +44,7 @@ type pluginAgentSession struct {
 	dir    string
 }
 type pluginAgentRun struct {
+	mcpLoop         mcpLoopGuard
 	owner           pluginAgentOwner
 	id, ref, status string
 	cancel          context.CancelFunc
@@ -126,6 +127,9 @@ func (d *cathedralDaemon) resolvePluginACPDialect(provider string) acpDialect {
 func (p *pluginProcess) handlePluginAgent(method string, raw json.RawMessage) (any, *pluginRPCError) {
 	if !hasCapability(p.cfg.Capabilities, "agent_run") {
 		return nil, &pluginRPCError{Code: -32001, Message: "agent_run capability required"}
+	}
+	if method == "agents/steer" && p.daemon != nil && p.cfg.PluginID != "" {
+		return p.pluginSteer(raw)
 	}
 	var in pluginAgentRequest
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -687,7 +691,7 @@ func (r *pluginAgentRun) runNative(ctx context.Context, d *cathedralDaemon, in p
 		if d.fakeLLM || in.Provider == "fake" {
 			thought, content, err = d.streamFake(ctx, in.Model, in.Thinking, history, noop, r.delta)
 		} else {
-			thought, content, calls, err = d.nativeStep(ctx, "", in.Provider, in.Model, in.Thinking, guard.steer(system), history, stepTools, len(stepTools) > 0, func(u providerUsage) { usage = u }, noop, r.delta, noop)
+			thought, content, calls, err = d.nativeStep(ctx, "", in.Provider, in.Model, in.Thinking, d.steerQueues.correct(r.steerKey(), guard, system), history, stepTools, len(stepTools) > 0, func(u providerUsage) { usage = u }, noop, r.delta, noop)
 		}
 		if err != nil {
 			return "", errors.New("PROVIDER_ERROR")
@@ -1256,6 +1260,12 @@ func (b *pluginAgentBridge) call(name string, args map[string]any) (any, map[str
 	if err != nil {
 		return nil, deny
 	}
+	if g, blocked := r.mcpLoop.before(name, string(data)); blocked {
+		if g.final {
+			r.fail("TOOL_LOOP_DETECTED")
+		}
+		return nil, map[string]any{"code": -32001, "message": "Repeated call blocked. " + g.steer("")}
+	}
 	var out string
 	var imgBlock map[string]any
 	if isHost {
@@ -1288,6 +1298,17 @@ func (b *pluginAgentBridge) call(name string, args map[string]any) (any, map[str
 			return nil, deny
 		}
 	}
+	if ctx.Err() == nil {
+		g := r.mcpLoop.after(name, string(data), out, imgBlock)
+		if g.period > 0 {
+			r.emit("tool_loop_detected", map[string]any{"period": g.period, "rounds": g.rounds, "final": g.final})
+			if b.daemon != nil {
+				out = b.daemon.steerQueues.correct(r.steerKey(), g, out)
+			} else {
+				out = g.steer(out)
+			}
+		}
+	}
 	content := []map[string]any{{"type": "text", "text": out}}
 	if imgBlock != nil {
 		content = append(content, imgBlock)
@@ -1314,4 +1335,46 @@ func ffiPluginWasmStop(_ *flickrt.Fiber, daemonVal, pluginVal flickrt.Value) fli
 		pool.stopPlugin(flickrt.AsString(pluginVal))
 	}
 	return flickrt.Unit
+}
+
+// The plugin owns message formatting and turn launch. Force claims one
+// item exactly once, or returns a direct delivery without queue insertion.
+func (r *pluginAgentRun) steerKey() steerKey {
+	return steerKey{r.owner.project, r.owner.plugin, r.id, "system"}
+}
+
+// Force operations return the claimed payload to the owning plugin. Only
+// the owner can construct its next prompt, attachments and permission scope.
+func (p *pluginProcess) pluginSteer(raw json.RawMessage) (any, *pluginRPCError) {
+	var in struct {
+		Session                     string `json:"session_id"`
+		Source, Action, ID, Content string
+		Position                    int
+		CreatedAt                   string `json:"created_at"`
+	}
+	if json.Unmarshal(raw, &in) != nil || in.Session == "" || (in.Source != "user" && in.Source != "system") {
+		return nil, pluginRPCBadParams("invalid steer session or source")
+	}
+	switch in.Action {
+	case "enqueue", "forceSend":
+		if strings.TrimSpace(in.Content) == "" {
+			return nil, pluginRPCBadParams("content required")
+		}
+	case "restore":
+		if in.ID == "" || in.Position < 1 || in.CreatedAt == "" || in.Content == "" {
+			return nil, pluginRPCBadParams("missing claimed item")
+		}
+	case "force", "remove", "take", "list", "clear":
+	default:
+		return nil, pluginRPCBadParams("invalid steer action")
+	}
+	key := steerKey{p.cfg.ProjectID, p.cfg.PluginID, in.Session, in.Source}
+	item, items, ok := p.daemon.steerQueues.apply(key, in.Action, in.ID, sessionQueueRecord{ID: in.ID, Position: in.Position, CreatedAt: in.CreatedAt, Content: in.Content})
+	out := map[string]any{"ok": ok}
+	if in.Action == "list" {
+		out["items"] = items
+	} else if ok && item.ID != "" {
+		out["item"] = item
+	}
+	return out, nil
 }

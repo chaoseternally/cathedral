@@ -1,17 +1,11 @@
-/// The persistent per-session send queue (`session_queue`): messages a user
-/// queued while a turn was streaming. The daemon owns the queue so items
-/// drain after their last turn finishes even with every browser closed;
-/// deleting a session drops its queue (see Sessions.delete_session and the
-/// ON DELETE CASCADE in the schema).
+/// RAM queue. Legacy SQLite items remain on disk until acknowledged.
 module Cathedral.Core.Storage.SessionQueue exposing (..)
 
 import Codec
-import Crypto
 import Json
 import Schema
 import Cathedral.Contract as Contract
 import Cathedral.Core.Adapters.SessionHost as SessionHost
-import Cathedral.Core.Ids as Ids
 import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Storage.Db as Db
@@ -73,34 +67,6 @@ let item_of row = {
   created_at = Db.cell 7 row
 }
 
-item_columns : String
-let item_columns =
-  "SELECT id, session_id, position, content, attachment_ids_json, skills_json, references_json, created_at FROM session_queue"
-
-list_items : String ->{Db.Db} Result String (List QueueItem)
-let list_items session_id =
-  result {
-    List.map
-      item_of
-      (Db.Db.query
-        "\{item_columns} WHERE session_id = ? ORDER BY position ASC, created_at ASC, rowid ASC"
-        [Db.SqlText session_id]).rows
-  }
-  |> Db.map_error
-
-get_item_or_fail : String -> String ->{Db.Db; Db.DbError} Option QueueItem
-let get_item_or_fail session_id id =
-  List.head
-    (Db.Db.query "\{item_columns} WHERE session_id = ? AND id = ?" [
-      Db.SqlText session_id,
-      Db.SqlText id,
-    ]).rows
-  |> Option.map item_of
-
-get_item : String -> String ->{Db.Db} Result String (Option QueueItem)
-let get_item session_id id = Db.map_error (result { get_item_or_fail session_id id })
-
-/// Appends one item at the tail position and returns the stored row.
 type alias EnqueueData = {
   session_id : String
   content : String
@@ -109,93 +75,66 @@ type alias EnqueueData = {
   references : List Contract.ContextRefInput
 }
 
-enqueue : EnqueueData ->{Db.Db, Crypto.Crypto} Result String QueueItem
-let enqueue data =
-  result {
-    let id = Ids.new_id "queue"
-    ignore (Db.Db.exec
-      "INSERT INTO session_queue(id, session_id, position, content, attachment_ids_json, skills_json, references_json, created_at) VALUES(?, ?, COALESCE((SELECT MAX(position) FROM session_queue WHERE session_id = ?), 0) + 1, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'))"
-      [
-        Db.SqlText id,
-        Db.SqlText data.session_id,
-        Db.SqlText data.session_id,
-        Db.SqlText data.content,
-        Db.SqlText (encode_ids data.attachment_ids),
-        Db.SqlText (encode_ids data.skills),
-        Db.SqlText (encode_refs data.references),
-      ])
-    get_item_or_fail data.session_id id orelse Db.fail "queue item missing after insert"
+item_json : PureCodec Json QueueItem
+let item_json = codec QueueItem.schema {
+  id = field "id" String.json
+  session_id = field "session_id" String.json
+  position = field "position" Int.json
+  content = field "content" String.json
+  attachment_ids = field "attachment_ids" (Codec.list String.json)
+  skills = field "skills" (Codec.list String.json)
+  references = field "references" (Codec.list ref_db_codec)
+  created_at = field "created_at" String.json
+}
+
+list_items : Ffi.Daemon -> String ->{IO} Result String (List QueueItem)
+let list_items daemon session_id =
+  let raw = SessionHost.steer_store daemon session_id "list" "" ""
+  match decode_with (Codec.list item_json) raw with
+  | Some items -> Ok items
+  | None -> Err "invalid queue response"
+
+read_item : Ffi.Daemon -> String -> String -> String ->{IO} Result String (Option QueueItem)
+let read_item daemon session_id operation id =
+  let raw = SessionHost.steer_store daemon session_id operation id ""
+  if raw == "null" then
+    Ok None
+  else
+    match decode_with item_json raw with
+    | Some item -> Ok (Some item)
+    | None -> Err "invalid queue item"
+
+write_item : Ffi.Daemon -> String -> QueueItem ->{IO} Result String QueueItem
+let write_item daemon operation item =
+  let raw =
+    SessionHost.steer_store daemon item.session_id operation item.id (encode_with item_json item)
+  match decode_with item_json raw with
+  | Some saved -> Ok saved
+  | None -> Err "not_found: queue item not found"
+
+enqueue : Ffi.Daemon -> EnqueueData ->{IO} Result String QueueItem
+let enqueue daemon data =
+  write_item daemon "enqueue" {
+    id = ""
+    position = 0
+    created_at = ""
+    session_id = data.session_id
+    content = data.content
+    skills = data.skills
+    attachment_ids = data.attachment_ids
+    references = data.references
   }
-  |> Db.map_error
 
-update_item : String -> QueueItem ->{Db.Db} Result String QueueItem
-let update_item session_id item =
-  result {
-    let affected =
-      Db.Db.exec
-        "UPDATE session_queue SET content = ?, attachment_ids_json = ?, skills_json = ?, references_json = ? WHERE session_id = ? AND id = ?"
-        [
-          Db.SqlText item.content,
-          Db.SqlText (encode_ids item.attachment_ids),
-          Db.SqlText (encode_ids item.skills),
-          Db.SqlText (encode_refs item.references),
-          Db.SqlText session_id,
-          Db.SqlText item.id,
-        ]
-    if affected == 0 then
-      Db.fail "not_found: queue item not found"
-    else
-      get_item_or_fail session_id item.id orelse Db.fail "not_found: queue item not found"
-  }
-  |> Db.map_error
+ack : Ffi.Daemon -> QueueItem ->{IO} Unit
+let ack daemon item = ignore (SessionHost.steer_store daemon item.session_id "ack" item.id "")
 
-delete_item : String -> String ->{Db.Db} Result String Bool
-let delete_item session_id id =
-  result {
-    Db.Db.exec "DELETE FROM session_queue WHERE session_id = ? AND id = ?" [
-      Db.SqlText session_id,
-      Db.SqlText id,
-    ]
-      > 0
-  }
-  |> Db.map_error
+clear_session : Ffi.Daemon -> String ->{IO} Unit
+let clear_session daemon session_id =
+  ignore (SessionHost.steer_store daemon session_id "clear" "" "")
 
-peek_first : String ->{Db.Db} Result String (Option QueueItem)
-let peek_first session_id = list_items session_id |> Result.map List.head
-
-/// Removes and returns the head item; a concurrent drain that already took
-/// it yields None instead of a double launch.
-take_first : String ->{Db.Db} Result String (Option QueueItem)
-let take_first session_id =
-  result {
-    let rows =
-      Db.Db.query
-        "\{item_columns} WHERE session_id = ? ORDER BY position ASC, created_at ASC, rowid ASC"
-        [Db.SqlText session_id]
-    match List.head rows.rows |> Option.map item_of with
-    | None -> None
-    | Some item ->
-      let deleted =
-        Db.Db.exec "DELETE FROM session_queue WHERE session_id = ? AND id = ?" [
-          Db.SqlText session_id,
-          Db.SqlText item.id,
-        ]
-      if deleted > 0 then Some item else None
-  }
-  |> Db.map_error
-
-clear_session : String ->{Db.Db} Result String Unit
-let clear_session session_id =
-  Db.map_error
-    (result {
-      ignore (Db.Db.exec "DELETE FROM session_queue WHERE session_id = ?" [Db.SqlText session_id])
-    })
-
-/// Broadcasts `queue_updated` with the session's items in the HTTP shape,
-/// so every client re-renders its queue banner from the same payload.
-broadcast_updated : Ffi.Daemon -> String ->{IO, Db.Db} Unit
+broadcast_updated : Ffi.Daemon -> String ->{IO} Unit
 let broadcast_updated daemon session_id =
-  let items = list_items session_id |> Result.with_default []
+  let items = list_items daemon session_id |> Result.with_default []
   let raw = Http.encode_json (Schema.list QueueItem.schema) items
   provide (SessionHost.live daemon) {
     SessionHost.SessionHost.broadcast_queue_updated session_id raw
