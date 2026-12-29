@@ -4,7 +4,7 @@ import { computed, nextTick, onMounted, ref, useTemplateRef, watch } from 'vue';
 import { useWorkspace } from '../context';
 import { loadWorkspaceFiles } from '../composerResources';
 import { CatIcon, CatKbd, type CatIconName } from '../ui';
-import { terminalPluginEnabled } from '../plugins/enabledFlags';
+import { subagentsPluginEnabled, terminalPluginEnabled } from '../plugins/enabledFlags';
 
 interface PaletteItem {
   id: string;
@@ -65,6 +65,19 @@ const actions = computed<PaletteItem[]>(() => [
     icon: 'plus',
     run: () => createNewChat(),
   },
+  ...(subagentsPluginEnabled.value
+    ? [
+        {
+          id: 'act:subagents',
+          group: 'actions' as const,
+          label: t('subagentsGroup'),
+          icon: 'bot' as const,
+          run: () => {
+            window.dispatchEvent(new Event('cathedral:open-subagents'));
+          },
+        },
+      ]
+    : []),
   ...(terminalPluginEnabled.value
     ? [
         {

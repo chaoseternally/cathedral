@@ -43,10 +43,8 @@ const showAllFinished = ref(false);
 const cancelling = ref('');
 const now = ref(Date.now());
 
-const rootEl = useTemplateRef<HTMLElement>('rootEl');
-const triggerEl = useTemplateRef<HTMLButtonElement>('triggerEl');
 const panelEl = useTemplateRef<HTMLElement>('panelEl');
-const panelStyle = ref<Record<string, string>>({});
+let returnFocus: HTMLElement | null = null;
 
 const counts = computed(() => countSubagents(subagentTasks.value));
 const ordered = computed(() => sortSubagents(subagentTasks.value));
@@ -59,14 +57,6 @@ const visibleFinished = computed(() =>
 );
 const selected = computed(() => subagentTasks.value.find((task) => task.id === selectedId.value) || null);
 const sessionTitles = computed(() => new Map(sessions.value.map((session) => [session.id, localizeSessionTitle(session.title)])));
-
-const stateLabel = computed(() => {
-  if (counts.value.active === 0) return counts.value.finished ? t('idle') : '';
-  const parts: string[] = [];
-  if (counts.value.running) parts.push(`${counts.value.running} ${t('runningCount')}`);
-  if (counts.value.queued) parts.push(`${counts.value.queued} ${t('queuedState')}`);
-  return parts.join(' · ');
-});
 
 const timeline = computed(() => {
   const task = selected.value;
@@ -148,34 +138,6 @@ async function stopTask(task: SubagentTask) {
   }
 }
 
-function placePanel() {
-  const rect = rootEl.value?.getBoundingClientRect();
-  if (!rect) return;
-  const viewportW = window.innerWidth;
-  const viewportH = window.innerHeight;
-  const width = Math.min(368, viewportW - 16);
-  const left = Math.min(Math.max(8, rect.right - width), viewportW - width - 8);
-  const below = viewportH - rect.bottom - 8;
-  const above = rect.top - 8;
-  const openUp = below < 260 && above > below;
-  const available = Math.max(220, Math.min(560, openUp ? above : below));
-  panelStyle.value = openUp
-    ? {
-        left: `${left}px`,
-        width: `${width}px`,
-        bottom: `${viewportH - rect.top + 6}px`,
-        top: 'auto',
-        maxHeight: `${available}px`,
-      }
-    : {
-        left: `${left}px`,
-        width: `${width}px`,
-        top: `${rect.bottom + 6}px`,
-        bottom: 'auto',
-        maxHeight: `${available}px`,
-      };
-}
-
 let outsideHandler: ((event: PointerEvent) => void) | null = null;
 
 function onPanelKeydown(event: KeyboardEvent) {
@@ -190,28 +152,26 @@ function removeOutside() {
     outsideHandler = null;
   }
   document.removeEventListener('keydown', onPanelKeydown, true);
-  window.removeEventListener('resize', placePanel);
 }
 
 function addOutside() {
   removeOutside();
   outsideHandler = (event: PointerEvent) => {
     const target = event.target as Node;
-    if (rootEl.value?.contains(target) || panelEl.value?.contains(target)) return;
+    if (panelEl.value?.contains(target)) return;
     close();
   };
   document.addEventListener('pointerdown', outsideHandler, true);
   document.addEventListener('keydown', onPanelKeydown, true);
-  window.addEventListener('resize', placePanel);
 }
 
 function openPanel() {
+  returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   open.value = true;
   selectedId.value = '';
   showAllFinished.value = false;
   addOutside();
   void nextTick(() => {
-    placePanel();
     panelEl.value?.focus();
   });
   refreshAllJobs();
@@ -221,12 +181,8 @@ function close(restoreFocus = false) {
   open.value = false;
   selectedId.value = '';
   removeOutside();
-  if (restoreFocus) triggerEl.value?.focus();
-}
-
-function toggle() {
-  if (open.value) close();
-  else openPanel();
+  if (restoreFocus) returnFocus?.focus();
+  returnFocus = null;
 }
 
 let tickTimer = 0;
@@ -298,29 +254,11 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <span ref="rootEl" class="sa-root">
-    <button
-      ref="triggerEl"
-      type="button"
-      class="sa-trigger"
-      :class="{ 'sa-trigger--busy': counts.active > 0 }"
-      :aria-expanded="open"
-      aria-haspopup="dialog"
-      :title="`${t('subagentsGroup')}: ${counts.active} ${t('activeCount')}, ${counts.finished} ${t('finishedCount')}`"
-      @click="toggle"
-    >
-      <CatIcon name="bot" :size="14" class="sa-trigger-icon" />
-      <span class="sa-trigger-label">{{ t('agents') }}</span>
-      <span v-if="counts.active" class="sa-trigger-count mono">{{ counts.active }}</span>
-      <span v-if="stateLabel" class="sa-trigger-state">{{ stateLabel }}</span>
-    </button>
-
     <Teleport to="body">
       <div
         v-if="open"
         ref="panelEl"
         class="sa-panel"
-        :style="panelStyle"
         role="dialog"
         :aria-label="t('subagentsGroup')"
         tabindex="-1"
@@ -565,83 +503,15 @@ onBeforeUnmount(() => {
         </template>
       </div>
     </Teleport>
-  </span>
 </template>
 
 <style scoped>
-.sa-root {
-  position: relative;
-  display: inline-flex;
-}
-
-.sa-trigger {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 9px;
-  border-radius: var(--radius);
-  border: 1px solid var(--border);
-  background: var(--bg-elev);
-  color: var(--text-muted);
-  font-size: 11.5px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.sa-trigger:hover {
-  background: var(--bg-hover);
-  color: var(--text);
-}
-
-.sa-trigger--busy {
-  color: var(--text);
-  border-color: var(--accent-border);
-}
-
-.sa-trigger--busy .sa-trigger-icon {
-  color: var(--accent);
-}
-
-.sa-trigger-count {
-  min-width: 15px;
-  height: 15px;
-  padding: 0 5px;
-  border-radius: 99px;
-  background: var(--accent);
-  color: var(--accent-fg);
-  font-size: 9.5px;
-  font-weight: 700;
-  line-height: 15px;
-  text-align: center;
-}
-
-.sa-trigger-state {
-  color: var(--text-dim);
-  font-size: 10.5px;
-}
-
-@media (max-width: 1180px) {
-  .sa-trigger-state {
-    display: none;
-  }
-}
-
-@media (max-width: 900px) {
-  .sa-trigger {
-    padding: 0 7px;
-  }
-  .sa-trigger-label {
-    display: none;
-  }
-}
-
-.sa-trigger--busy .sa-trigger-state {
-  color: var(--text-muted);
-}
-
 .sa-panel {
   position: fixed;
+  top: 46px;
+  right: 8px;
+  width: min(368px, 100vw - 16px);
+  max-height: min(560px, 100vh - 54px);
   z-index: 80;
   display: flex;
   flex-direction: column;
@@ -1221,15 +1091,4 @@ onBeforeUnmount(() => {
   }
 }
 
-@media (max-width: 1050px) {
-  .sa-trigger-state {
-    display: none;
-  }
-}
-
-@media (max-width: 820px) {
-  .sa-trigger-label {
-    display: none;
-  }
-}
 </style>

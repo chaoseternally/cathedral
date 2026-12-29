@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { useLayout } from '../src/composables/useLayout.ts';
 import { codeTabItem } from '../src/layout.ts';
 import { nextLayoutSeq, parseWorkspaceLayout, serializeWorkspaceLayout } from '../src/projectLayout.ts';
 
@@ -91,4 +92,53 @@ test('plugin tabs survive reload alongside chat before registration', () => {
   });
   assert.deepEqual(parseWorkspaceLayout(raw), JSON.parse(raw));
   assert.equal(parseWorkspaceLayout(raw.replace('demo.report', ' ')), null);
+});
+
+function tabWorkspace() {
+  let saves = 0;
+  const layout = useLayout({
+    scheduleSave() { saves++; },
+    focusTerminal() {},
+    currentProjectId: () => 'project',
+    showNotice() {},
+    closeTerminal: async () => true,
+  });
+  const pane = (id: string, names: string[]) => ({
+    type: 'leaf' as const, id, activeTabId: 'code:' + names[0], tabs: names.map(name => codeTabItem(name)),
+  });
+  const a = pane('p1', ['a', 'b', 'c']);
+  const b = pane('p2', ['d']);
+  layout.restoreLayout({ type: 'split', id: 'sp3', dir: 'row', ratio: 0.5, a, b });
+  function drop(name: string, slot: number, fromPaneId = 'p1') {
+    layout.dragTab.value = { fromPaneId, tabId: 'code:' + name };
+    layout.onDropTab('p1', 'center', slot);
+    assert.equal(layout.dragTab.value, null);
+    return a.tabs.map(tab => tab.title).join('');
+  }
+  return { layout, a, drop, saves: () => saves };
+}
+
+test('tab strip moves tabs in both directions without switching the active tab', () => {
+  const { a, drop, saves } = tabWorkspace();
+  assert.equal(drop('a', 3), 'bca');
+  assert.equal(drop('c', 0), 'cba');
+  assert.equal(drop('c', 2), 'bca');
+  assert.equal(a.activeTabId, 'code:a');
+  assert.equal(saves(), 3);
+});
+
+test('dropping beside the source or dragging a stale tab does not save', () => {
+  const { drop, saves } = tabWorkspace();
+  assert.equal(drop('b', 1), 'abc');
+  assert.equal(drop('b', 2), 'abc');
+  assert.equal(drop('gone', 0), 'abc');
+  assert.equal(saves(), 0);
+});
+
+test('tab strip accepts a precise cross-pane drop and collapses the empty source', () => {
+  const { layout, a, drop, saves } = tabWorkspace();
+  assert.equal(drop('d', 1, 'p2'), 'adbc');
+  assert.equal(a.activeTabId, 'code:d');
+  assert.equal(layout.layoutRoot.value.id, 'p1');
+  assert.equal(saves(), 1);
 });

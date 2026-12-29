@@ -1,4 +1,5 @@
 import { computed, ref, watch } from 'vue';
+import { SIDEBAR_OVERLAY_MAX_WIDTH } from '../responsive.ts';
 
 export type AppTheme =
   | 'blooming-dark'
@@ -105,12 +106,32 @@ export function useUiShell(deps: UiShellDeps) {
   const leftWidth = ref(245);
   const leftTab = ref<string>('chats');
   const sidebarResizing = ref(false);
+  const sidebarOverlay = ref(false);
 
   const isDark = computed(() => isDarkTheme(theme.value));
 
+  // On narrow viewports the sidebar floats over the workspace. Keeping the
+  // grid at two columns (activity bar + main) means an open sidebar can never
+  // squeeze the chat/composer down to a sliver.
   const gridCols = computed(() =>
-    leftOpen.value ? `48px ${leftWidth.value}px 1px minmax(0, 1fr)` : '48px minmax(0, 1fr)',
+    leftOpen.value && !sidebarOverlay.value
+      ? `48px ${leftWidth.value}px 1px minmax(0, 1fr)`
+      : '48px minmax(0, 1fr)',
   );
+
+  let viewportQuery: MediaQueryList | undefined;
+  const syncSidebarOverlay = () => {
+    sidebarOverlay.value = Boolean(viewportQuery?.matches);
+  };
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    viewportQuery = window.matchMedia(`(max-width: ${SIDEBAR_OVERLAY_MAX_WIDTH}px)`);
+    syncSidebarOverlay();
+    viewportQuery.addEventListener?.('change', syncSidebarOverlay);
+  }
+
+  function closeLeftIfOverlay() {
+    if (sidebarOverlay.value) leftOpen.value = false;
+  }
 
   function applyTheme(next: AppTheme) {
     theme.value = next;
@@ -184,6 +205,8 @@ export function useUiShell(deps: UiShellDeps) {
 
   function dispose() {
     finishResize?.();
+    viewportQuery?.removeEventListener?.('change', syncSidebarOverlay);
+    viewportQuery = undefined;
   }
 
   return {
@@ -195,11 +218,13 @@ export function useUiShell(deps: UiShellDeps) {
     leftWidth,
     leftTab,
     sidebarResizing,
+    sidebarOverlay,
     gridCols,
     applyTheme,
     toggleTheme,
     applyDensity,
     toggleLeft,
+    closeLeftIfOverlay,
     openDesignSystem,
     startLeftResize,
     dispose,
