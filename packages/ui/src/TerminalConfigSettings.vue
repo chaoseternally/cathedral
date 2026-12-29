@@ -342,8 +342,8 @@ function segmentStyle(segment: PreviewSegment) {
 }
 
 .tcs-preview {
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  border-radius: var(--ds-radius-md);
   padding: 10px 12px;
   max-height: 168px;
   overflow: hidden;

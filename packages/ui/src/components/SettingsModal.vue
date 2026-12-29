@@ -64,6 +64,16 @@ const pluginSections = computed(() =>
 const pluginSectionComponent = computed(
   () => pluginSections.value.find((section) => section.value.id === settingsTab.value)?.value.component,
 );
+
+const EXTENSION_ICONS: Record<string, CatIconName> = {
+  hooks: 'command',
+  terminal: 'terminal',
+  roles: 'users',
+};
+
+function extensionIcon(id: string): CatIconName {
+  return EXTENSION_ICONS[id] ?? 'layers';
+}
 </script>
 
 <template>
@@ -104,7 +114,7 @@ const pluginSectionComponent = computed(
             :aria-current="settingsTab === section.value.id ? 'page' : undefined"
             @click="ensureSettingsTab(section.value.id)"
           >
-            <CatIcon name="layers" :size="14" class="snav-icon" />
+            <CatIcon :name="extensionIcon(section.value.id)" :size="14" class="snav-icon" />
             <span class="snav-label">{{ section.value.title }}</span>
           </button>
         </div>

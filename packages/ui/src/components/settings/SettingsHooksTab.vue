@@ -258,10 +258,10 @@ function onCancel() {
 .hook-form-card {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 12px 14px;
-  border: 1px solid var(--ds-border-strong);
-  border-radius: var(--ds-radius-lg);
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--ds-border);
+  border-radius: var(--ds-radius-md);
   background: var(--ds-bg-panel);
 }
 
@@ -270,7 +270,7 @@ function onCancel() {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: var(--ds-text-base);
+  font-size: var(--ds-text-sm);
 }
 
 .hook-form-status,
@@ -282,7 +282,7 @@ function onCancel() {
 .hook-list {
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--ds-border);
+  border: 1px solid var(--ds-border-subtle);
   border-radius: var(--ds-radius-md);
   background: var(--ds-bg-panel);
   overflow: hidden;
@@ -295,6 +295,11 @@ function onCancel() {
   gap: 12px;
   padding: 10px 12px;
   border-bottom: 1px solid var(--ds-border-subtle);
+  transition: background-color var(--ds-dur-fast) var(--ds-ease);
+}
+
+.hook-row:hover {
+  background: var(--ds-bg-elev);
 }
 
 .hook-row:last-child {
@@ -320,8 +325,16 @@ function onCancel() {
   gap: 6px;
 }
 
+.hook-row-top :deep(.cat-badge) {
+  height: 18px;
+  padding: 0 6px;
+  font-size: 10.5px;
+  border-color: transparent;
+}
+
 .hook-row-name {
-  font-size: var(--ds-text-base);
+  font-size: var(--ds-text-sm);
+  font-weight: 600;
   color: var(--ds-text);
 }
 

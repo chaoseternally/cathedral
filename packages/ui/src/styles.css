@@ -2568,12 +2568,20 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
 
 .settings-section-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  flex-wrap: wrap;
   gap: 12px;
   padding-bottom: 12px;
   border-bottom: 1px solid var(--border-subtle);
+}
+
+.settings-section-head > div:first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.settings-section-head > :not(:first-child) {
+  flex: none;
 }
 
 .settings-section-head h3 {

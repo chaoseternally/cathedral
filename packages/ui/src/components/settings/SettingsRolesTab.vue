@@ -62,6 +62,13 @@ const drafts = ref<Record<string, RoleDraft>>({});
 const savingId = ref('');
 const errorById = ref<Record<string, string>>({});
 const savedId = ref('');
+const createFormOpen = ref(false);
+
+async function submitNewRole() {
+  if (!newRoleName.value.trim() || !newRoleProvider.value || !newRoleModel.value) return;
+  await addRole();
+  createFormOpen.value = false;
+}
 
 function draftFromRole(role: Role): RoleDraft {
   return {
@@ -222,58 +229,87 @@ async function saveRole(role: Role) {
       <h3>{{ t('subagentRoles') }}</h3>
       <p class="settings-sub">{{ t('providerAndModelForDelegatedTasks') }}</p>
     </div>
-  </div>
-  <div class="role-add-row">
-    <CatInput v-model="newRoleName" size="sm" :placeholder="t('roleNameEGSmol')" class="role-name" />
-    <SelectMenu
-      class="role-provider"
-      :model-value="newRoleProvider"
-      :options="roleProviderOptions"
-      :placeholder="t('provider')"
-      :title="newRoleProvider ? providerName(newRoleProvider) : t('roleProvider')"
-      @update:model-value="(value) => (newRoleProvider = value)"
-    />
-    <SelectMenu
-      class="role-model"
-      :model-value="newRoleModel"
-      :options="roleModelOptions"
-      :disabled="!roleModelOptions.length"
-      :placeholder="t('model')"
-      :title="newRoleModel ? modelName(newRoleProvider, newRoleModel) : t('roleModel')"
-      :search-placeholder="t('searchModels')"
-      @update:model-value="(value) => (newRoleModel = value)"
-    />
-    <SelectMenu
-      class="role-thinking"
-      :model-value="newRoleThinking"
-      :options="roleThinkingOptions"
-      placeholder="thinking"
-      :title="t('roleThinkingMode')"
-      @update:model-value="(value) => (newRoleThinking = value)"
-    />
     <CatButton
-      variant="primary"
+      :variant="createFormOpen ? 'ghost' : 'secondary'"
       size="sm"
-      icon-only
-      :disabled="!newRoleName.trim() || !newRoleProvider || !newRoleModel"
-      :title="t('createRole')"
-      :aria-label="t('createRole')"
-      @click="addRole"
+      @click="createFormOpen = !createFormOpen"
     >
-      <CatIcon name="plus" :size="14" />
+      <CatIcon :name="createFormOpen ? 'close' : 'plus'" :size="13" />
+      {{ createFormOpen ? t('hideForm') : t('createRole') }}
     </CatButton>
   </div>
-  <CatTextarea
-    v-model="newRolePrompt"
-    class="role-prompt"
-    :rows="2"
-    :placeholder="t('optionalRolePromptSpecifyingTheSubagent')"
-    :title="t('rolePrompt')"
-    :aria-label="t('rolePrompt')"
-  />
+
+  <div v-if="createFormOpen" class="role-form-card">
+    <div class="role-form-head">
+      <strong>{{ t('createRole') }}</strong>
+    </div>
+    <div class="field-grid--2">
+      <CatInput
+        v-model="newRoleName"
+        size="sm"
+        :label="t('roleName')"
+        :placeholder="t('roleNameEGSmol')"
+      />
+      <div class="field-label">
+        <span>{{ t('provider') }}</span>
+        <SelectMenu
+          :model-value="newRoleProvider"
+          :options="roleProviderOptions"
+          :placeholder="t('provider')"
+          :title="newRoleProvider ? providerName(newRoleProvider) : t('roleProvider')"
+          @update:model-value="(value) => (newRoleProvider = value)"
+        />
+      </div>
+      <div class="field-label">
+        <span>{{ t('model') }}</span>
+        <SelectMenu
+          :model-value="newRoleModel"
+          :options="roleModelOptions"
+          :disabled="!roleModelOptions.length"
+          :placeholder="t('model')"
+          :title="newRoleModel ? modelName(newRoleProvider, newRoleModel) : t('roleModel')"
+          :search-placeholder="t('searchModels')"
+          @update:model-value="(value) => (newRoleModel = value)"
+        />
+      </div>
+      <div class="field-label">
+        <span>{{ t('roleThinkingMode') }}</span>
+        <SelectMenu
+          :model-value="newRoleThinking"
+          :options="roleThinkingOptions"
+          placeholder="thinking"
+          :title="t('roleThinkingMode')"
+          @update:model-value="(value) => (newRoleThinking = value)"
+        />
+      </div>
+    </div>
+    <CatTextarea
+      v-model="newRolePrompt"
+      size="sm"
+      :rows="3"
+      :label="t('rolePrompt')"
+      :placeholder="t('optionalRolePromptSpecifyingTheSubagent')"
+      :aria-label="t('rolePrompt')"
+    />
+    <div class="card-actions">
+      <CatButton
+        variant="primary"
+        size="sm"
+        :disabled="!newRoleName.trim() || !newRoleProvider || !newRoleModel"
+        @click="submitNewRole"
+      >
+        <CatIcon name="plus" :size="14" />
+        {{ t('createRole') }}
+      </CatButton>
+      <CatButton variant="ghost" size="sm" @click="createFormOpen = false">
+        {{ t('cancel') }}
+      </CatButton>
+    </div>
+  </div>
+
   <CatEmptyState
     v-if="!roles.length"
-    icon="sparkles"
+    icon="users"
     :title="t('noRolesYet')"
     :description="t('addARoleAboveToDelegate')"
   />
@@ -302,11 +338,11 @@ async function saveRole(role: Role) {
             <span class="role-row-meta mono">
               {{ providerName(role.provider) }} / {{ modelName(role.provider, role.model) }}
               <template v-if="role.thinking"> · thinking: {{ role.thinking }}</template>
-              <template v-if="role.prompt"> {{ t('rolePromptSet') }}</template>
+              <template v-if="role.prompt"> · {{ t('rolePromptSet').replace(/^\s*·\s*/, '') }}</template>
               <template v-if="roleOverrideCount(role)">
-                {{ t('policyPrefix') }} {{ roleOverrideCount(role) }}
+                · {{ t('policyPrefix').replace(/^\s*·\s*/, '') }} {{ roleOverrideCount(role) }}
               </template>
-              <template v-else> {{ t('policyInherited') }}</template>
+              <template v-else> · {{ t('policyInherited').replace(/^\s*·\s*/, '') }}</template>
             </span>
           </span>
         </button>
@@ -323,49 +359,57 @@ async function saveRole(role: Role) {
         </CatButton>
       </div>
       <div v-if="isExpanded(role.id) && drafts[role.id]" class="role-details">
-        <div class="role-edit-row">
+        <div class="field-grid--2">
           <CatInput
             v-model="drafts[role.id]!.name"
             size="sm"
+            :label="t('roleName')"
             :placeholder="t('roleName')"
-            class="role-name"
             :aria-label="t('roleName')"
           />
-          <SelectMenu
-            class="role-provider"
-            :model-value="drafts[role.id]!.provider"
-            :options="roleProviderOptions"
-            :placeholder="t('provider')"
-            :title="drafts[role.id]!.provider ? providerName(drafts[role.id]!.provider) : t('roleProvider')"
-            @update:model-value="(value) => setDraftProvider(role.id, value)"
-          />
-          <SelectMenu
-            class="role-model"
-            :model-value="drafts[role.id]!.model"
-            :options="roleModelsFor(drafts[role.id]!.provider)"
-            :disabled="!roleModelsFor(drafts[role.id]!.provider).length"
-            :placeholder="t('model')"
-            :title="
-              drafts[role.id]!.model
-                ? modelName(drafts[role.id]!.provider, drafts[role.id]!.model)
-                : t('roleModel')
-            "
-            :search-placeholder="t('searchModels')"
-            @update:model-value="(value) => setDraftModel(role.id, value)"
-          />
-          <SelectMenu
-            class="role-thinking"
-            :model-value="drafts[role.id]!.thinking"
-            :options="roleThinkingFor(drafts[role.id]!.provider, drafts[role.id]!.model)"
-            placeholder="thinking"
-            :title="t('roleThinkingMode')"
-            @update:model-value="(value) => (drafts[role.id]!.thinking = value)"
-          />
+          <div class="field-label">
+            <span>{{ t('provider') }}</span>
+            <SelectMenu
+              :model-value="drafts[role.id]!.provider"
+              :options="roleProviderOptions"
+              :placeholder="t('provider')"
+              :title="drafts[role.id]!.provider ? providerName(drafts[role.id]!.provider) : t('roleProvider')"
+              @update:model-value="(value) => setDraftProvider(role.id, value)"
+            />
+          </div>
+          <div class="field-label">
+            <span>{{ t('model') }}</span>
+            <SelectMenu
+              :model-value="drafts[role.id]!.model"
+              :options="roleModelsFor(drafts[role.id]!.provider)"
+              :disabled="!roleModelsFor(drafts[role.id]!.provider).length"
+              :placeholder="t('model')"
+              :title="
+                drafts[role.id]!.model
+                  ? modelName(drafts[role.id]!.provider, drafts[role.id]!.model)
+                  : t('roleModel')
+              "
+              :search-placeholder="t('searchModels')"
+              @update:model-value="(value) => setDraftModel(role.id, value)"
+            />
+          </div>
+          <div class="field-label">
+            <span>{{ t('roleThinkingMode') }}</span>
+            <SelectMenu
+              :model-value="drafts[role.id]!.thinking"
+              :options="roleThinkingFor(drafts[role.id]!.provider, drafts[role.id]!.model)"
+              placeholder="thinking"
+              :title="t('roleThinkingMode')"
+              @update:model-value="(value) => (drafts[role.id]!.thinking = value)"
+            />
+          </div>
         </div>
         <CatTextarea
           v-model="drafts[role.id]!.prompt"
+          size="sm"
           class="role-edit-prompt"
           :rows="3"
+          :label="t('rolePrompt')"
           :placeholder="t('optionalRolePromptSpecifyingTheSubagent')"
           :aria-label="t('rolePrompt')"
         />
@@ -421,14 +465,28 @@ async function saveRole(role: Role) {
 </template>
 
 <style scoped>
-.role-prompt {
-  margin-top: 8px;
+.role-form-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--ds-border);
+  border-radius: var(--ds-radius-md);
+  background: var(--ds-bg-panel);
+}
+
+.role-form-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--ds-text-sm);
 }
 
 .role-list {
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--ds-border);
+  border: 1px solid var(--ds-border-subtle);
   border-radius: var(--ds-radius-md);
   background: var(--ds-bg-panel);
   overflow: hidden;
@@ -449,7 +507,12 @@ async function saveRole(role: Role) {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 9px 12px;
+  padding: 10px 12px;
+  transition: background-color var(--ds-dur-fast) var(--ds-ease);
+}
+
+.role-row-head:hover {
+  background: var(--ds-bg-elev);
 }
 
 .role-toggle {
@@ -473,20 +536,21 @@ async function saveRole(role: Role) {
 
 .role-row-main {
   display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 8px;
+  flex-direction: column;
+  gap: 2px;
   min-width: 0;
 }
 
 .role-row-name {
-  font-size: var(--ds-text-base);
+  font-size: var(--ds-text-sm);
+  font-weight: 600;
   color: var(--ds-text);
 }
 
 .role-row-meta {
   font-size: var(--ds-text-xs);
-  color: var(--ds-text-muted);
+  line-height: 1.4;
+  color: var(--ds-text-dim);
 }
 
 .role-del-btn:hover {
@@ -496,23 +560,18 @@ async function saveRole(role: Role) {
 .role-details {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px 12px 32px;
+  gap: 12px;
+  padding: 12px 14px 14px 32px;
   border-top: 1px solid var(--ds-border-subtle);
   background: var(--ds-bg-elev);
-}
-
-.role-edit-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
 }
 
 .role-policy {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ds-border-subtle);
 }
 
 .role-policy-head {
@@ -522,7 +581,7 @@ async function saveRole(role: Role) {
 }
 
 .role-policy-title {
-  font-size: var(--ds-text-base);
+  font-size: var(--ds-text-sm);
   font-weight: 600;
   color: var(--ds-text);
 }
@@ -530,7 +589,7 @@ async function saveRole(role: Role) {
 .role-policy-hint {
   font-size: var(--ds-text-xs);
   line-height: 1.4;
-  color: var(--ds-text-muted);
+  color: var(--ds-text-dim);
 }
 
 .role-policy-tools {

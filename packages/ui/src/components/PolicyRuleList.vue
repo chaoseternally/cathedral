@@ -64,7 +64,7 @@ function ariaPrefix(): string {
   display: flex;
   flex-direction: column;
   flex: none;
-  border: 1px solid var(--ds-border);
+  border: 1px solid var(--ds-border-subtle);
   border-radius: var(--ds-radius-md);
   background: var(--ds-bg-panel);
   overflow: hidden;
@@ -75,7 +75,7 @@ function ariaPrefix(): string {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 7px 12px;
+  padding: 8px 12px;
   border-bottom: 1px solid var(--ds-border-subtle);
 }
 
@@ -91,7 +91,7 @@ function ariaPrefix(): string {
 }
 
 .policy-rule-label {
-  font-size: var(--ds-text-base);
+  font-size: var(--ds-text-sm);
   font-weight: 500;
   color: var(--ds-text);
 }
@@ -103,7 +103,7 @@ function ariaPrefix(): string {
 
 .policy-segmented {
   display: inline-flex;
-  border: 1px solid var(--ds-border-strong);
+  border: 1px solid var(--ds-border);
   border-radius: var(--ds-radius-sm);
   background: var(--ds-bg);
   overflow: hidden;
@@ -111,10 +111,10 @@ function ariaPrefix(): string {
 }
 
 .policy-seg-btn {
-  padding: 5px 10px;
+  padding: 4px 9px;
   font-size: var(--ds-text-xs);
   border: none;
-  border-right: 1px solid var(--ds-border);
+  border-right: 1px solid var(--ds-border-subtle);
   background: transparent;
   color: var(--ds-text-muted);
   cursor: pointer;
