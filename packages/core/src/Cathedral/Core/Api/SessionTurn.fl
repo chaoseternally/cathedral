@@ -1073,21 +1073,20 @@ let drain_after_turn_live session_id assistant_id =
       let status = send_payload_async session_id payload
       if status == 202 || status == 201 then
         ()
+      else if SessionHost.SessionHost.queue_steer session_id raw 0 then
+        ()
       else
-        if SessionHost.SessionHost.queue_steer session_id raw 0 then
-          ()
-        else
-          // No active turn can retry the force. Keep it visible for manual retry.
-          let daemon = AppLayer.DaemonHost.daemon ()
-          let _ =
-            QueueStore.enqueue daemon {
-              session_id
-              content = payload.content
-              attachment_ids = payload.attachment_ids
-              skills = payload.skills
-              references = payload.references
-            }
-          QueueStore.broadcast_updated daemon session_id
+        // No active turn can retry the force. Keep it visible for manual retry.
+        let daemon = AppLayer.DaemonHost.daemon ()
+        let _ =
+          QueueStore.enqueue daemon {
+            session_id
+            content = payload.content
+            attachment_ids = payload.attachment_ids
+            skills = payload.skills
+            references = payload.references
+          }
+        QueueStore.broadcast_updated daemon session_id
     | None -> ()
   | None ->
     if assistant_status session_id assistant_id == "done" then launch_queued_first_live session_id

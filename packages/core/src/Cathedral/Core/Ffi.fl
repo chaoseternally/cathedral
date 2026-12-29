@@ -584,5 +584,5 @@ foreign effect terminal_resize from "./ffi_pty.go" "ffiTerminalResize"
 stop_terminals : Daemon ->{IO} Unit
 foreign effect stop_terminals from "./ffi_pty.go" "ffiStopTerminals"
 
-steer_store : Daemon -> String -> String -> String -> String ->{IO} String
+steer_store : Daemon -> String -> String -> String ->{IO} String
 foreign effect steer_store from "./ffi_queue.go" "ffiSteerStore"

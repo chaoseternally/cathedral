@@ -167,6 +167,6 @@ let live daemon =
     request_approval = map_session_async1 (Ffi.request_approval daemon)
   }
 
-steer_store : FfiTypes.Daemon -> String -> String -> String -> String ->{IO} String
-let steer_store daemon session_id operation id payload =
-  Ffi.steer_store daemon session_id operation id payload
+steer_store : FfiTypes.Daemon -> String -> String -> String ->{IO} String
+let steer_store daemon session_id operation payload =
+  Ffi.steer_store daemon session_id operation payload

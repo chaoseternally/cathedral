@@ -89,14 +89,14 @@ let item_json = codec QueueItem.schema {
 
 list_items : Ffi.Daemon -> String ->{IO} Result String (List QueueItem)
 let list_items daemon session_id =
-  let raw = SessionHost.steer_store daemon session_id "list" "" ""
+  let raw = SessionHost.steer_store daemon session_id "list" ""
   match decode_with (Codec.list item_json) raw with
   | Some items -> Ok items
   | None -> Err "invalid queue response"
 
 read_item : Ffi.Daemon -> String -> String -> String ->{IO} Result String (Option QueueItem)
 let read_item daemon session_id operation id =
-  let raw = SessionHost.steer_store daemon session_id operation id ""
+  let raw = SessionHost.steer_store daemon session_id operation id
   if raw == "null" then
     Ok None
   else
@@ -106,8 +106,7 @@ let read_item daemon session_id operation id =
 
 write_item : Ffi.Daemon -> String -> QueueItem ->{IO} Result String QueueItem
 let write_item daemon operation item =
-  let raw =
-    SessionHost.steer_store daemon item.session_id operation item.id (encode_with item_json item)
+  let raw = SessionHost.steer_store daemon item.session_id operation (encode_with item_json item)
   match decode_with item_json raw with
   | Some saved -> Ok saved
   | None -> Err "not_found: queue item not found"
@@ -126,11 +125,10 @@ let enqueue daemon data =
   }
 
 ack : Ffi.Daemon -> QueueItem ->{IO} Unit
-let ack daemon item = ignore (SessionHost.steer_store daemon item.session_id "ack" item.id "")
+let ack daemon item = ignore (SessionHost.steer_store daemon item.session_id "ack" item.id)
 
 clear_session : Ffi.Daemon -> String ->{IO} Unit
-let clear_session daemon session_id =
-  ignore (SessionHost.steer_store daemon session_id "clear" "" "")
+let clear_session daemon session_id = ignore (SessionHost.steer_store daemon session_id "clear" "")
 
 broadcast_updated : Ffi.Daemon -> String ->{IO} Unit
 let broadcast_updated daemon session_id =

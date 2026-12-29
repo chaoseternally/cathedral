@@ -314,14 +314,21 @@ func (d *cathedralDaemon) clearSessionQueue(id string) error {
 	return nil
 }
 
-func ffiSteerStore(_ *flickrt.Fiber, daemon, session, operation, id, payload flickrt.Value) flickrt.Value {
+func ffiSteerStore(_ *flickrt.Fiber, daemon, session, operation, payload flickrt.Value) flickrt.Value {
 	d := takeDaemon(daemon)
 	op := flickrt.AsString(operation)
+	sid := flickrt.AsString(session)
+	raw := flickrt.AsString(payload)
 	var item sessionQueueRecord
-	if raw := flickrt.AsString(payload); raw != "" && json.Unmarshal([]byte(raw), &item) != nil {
-		return "null"
+	switch op {
+	case "enqueue", "restore", "update", "forceSend":
+		if json.Unmarshal([]byte(raw), &item) != nil {
+			return "null"
+		}
+	case "ack", "get", "remove", "force":
+		item.ID = raw
 	}
-	sid, uid := flickrt.AsString(session), flickrt.AsString(id)
+	uid := item.ID
 	if op == "ack" {
 		return d.ackLegacy(sid, uid)
 	}
