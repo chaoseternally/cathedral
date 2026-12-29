@@ -58,9 +58,9 @@ type pluginAgentRun struct {
 	result          chan string
 }
 type pluginAgentRequest struct {
-	Provider   string
-	Model      string
-	Thinking   string
+	Provider     string
+	Model        string
+	Thinking     string
 	ContextRef   string   `json:"context_ref"`
 	ScopeID      string   `json:"scope_id"`
 	HostTools    []string `json:"host_tools"`
@@ -92,10 +92,11 @@ type pluginAgentRequest struct {
 		Persistence string `json:"provider_persistence"`
 	}
 	Limits struct {
-		Timeout     int `json:"timeout_ms"`
-		IdleTimeout int `json:"idle_timeout_ms"`
-		Steps       int `json:"max_steps"`
-		ToolTimeout int `json:"tool_timeout_ms"`
+		Timeout     int  `json:"timeout_ms"`
+		IdleTimeout int  `json:"idle_timeout_ms"`
+		Steps       int  `json:"max_steps"`
+		GuardTools  bool `json:"guard_tools"`
+		ToolTimeout int  `json:"tool_timeout_ms"`
 	}
 	Stream  struct{ Mode string }
 	RunID   string `json:"run_id"`
@@ -620,6 +621,45 @@ func (reg *pluginAgentRegistry) stop(plugin string) {
 	}
 }
 
+// Native runs keep tool outputs in history for the final text-only step.
+type nativeToolGuard struct {
+	last           string
+	repeats, calls int
+	stopped        bool
+}
+
+func (g *nativeToolGuard) allow(name, args string, limit int) bool {
+	if g.stopped || g.calls >= limit {
+		g.stopped = true
+		return false
+	}
+	// Compare parsed objects so whitespace and key order cannot hide a repeat.
+	var value any
+	dec := json.NewDecoder(strings.NewReader(args))
+	dec.UseNumber()
+	if dec.Decode(&value) == nil {
+		if canonical, err := json.Marshal(value); err == nil {
+			args = string(canonical)
+		}
+	}
+	key := name + "\x00" + args
+	if key != g.last || name == "subagent_wait" {
+		g.repeats = 0
+	}
+	g.last = key
+	g.repeats++
+	if g.repeats >= 3 {
+		g.stopped = true
+		return false
+	}
+	g.calls++
+	return true
+}
+
+func (g *nativeToolGuard) final(step, limit int) bool {
+	return g.stopped || step >= limit-1 || g.calls >= limit
+}
+
 func (r *pluginAgentRun) runNative(ctx context.Context, d *cathedralDaemon, in pluginAgentRequest, scopeRT pluginScopeRuntime) (string, error) {
 	if err := d.validateSessionModel(ctx, in.Provider, in.Model); err != nil {
 		return "", errors.New("MODEL_UNAVAILABLE")
@@ -668,9 +708,16 @@ func (r *pluginAgentRun) runNative(ctx context.Context, d *cathedralDaemon, in p
 	}
 	noop := func(string) {}
 	seen := map[string]bool{}
+	var guard nativeToolGuard
+	guarded := in.Limits.GuardTools && in.Limits.Steps > 0 && len(tools) > 0
 	for step := 0; in.Limits.Steps < 0 || step < in.Limits.Steps; step++ {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
+		}
+		final := guarded && guard.final(step, in.Limits.Steps)
+		if final {
+			tools = nil
+			system += "\nTool use has stopped due to repetition or the turn budget. Answer the user now using only available results. State any gaps honestly. Do not request more tools."
 		}
 		var thought, content string
 		var calls []openAIToolCall
@@ -690,6 +737,9 @@ func (r *pluginAgentRun) runNative(ctx context.Context, d *cathedralDaemon, in p
 		if len(calls) == 0 {
 			return content, nil
 		}
+		if final {
+			return "", errors.New("STEP_LIMIT")
+		}
 		row := messageRecord{ID: newID("step"), Author: "assistant", Thinking: thought, Content: content}
 		var pendingImageMsgs []messageRecord
 		for _, call := range calls {
@@ -703,6 +753,9 @@ func (r *pluginAgentRun) runNative(ctx context.Context, d *cathedralDaemon, in p
 			}
 			if !pluginAllowed[f.Name] && !hostAllowed[f.Name] {
 				return "", errors.New("TOOL_NOT_ALLOWED")
+			}
+			if guarded && !guard.allow(f.Name, f.Arguments, in.Limits.Steps) {
+				break
 			}
 			seen[call.ID] = true
 			var result string
@@ -743,7 +796,9 @@ func (r *pluginAgentRun) runNative(ctx context.Context, d *cathedralDaemon, in p
 			}
 			row.ToolCalls = append(row.ToolCalls, toolCallLog{CallID: call.ID, Tool: f.Name, Arguments: f.Arguments, Output: result})
 		}
-		history = append(history, row)
+		if len(row.ToolCalls) > 0 {
+			history = append(history, row)
+		}
 		history = append(history, pendingImageMsgs...)
 	}
 	return "", errors.New("STEP_LIMIT")

@@ -196,3 +196,17 @@ func TestPluginBridgeOnlyForwardsDeclaredTool(t *testing.T) {
 		t.Fatal(r.events)
 	}
 }
+
+func TestNativeToolGuard(t *testing.T) {
+	var g nativeToolGuard
+	if !g.allow("grep", `{"q":"abc","max":2}`, 24) || !g.allow("grep", `{ "max": 2, "q": "abc" }`, 24) || g.allow("grep", `{"q":"abc","max":2}`, 24) || !g.final(3, 24) || g.allow("write", "{}", 24) {
+		t.Fatal("repeated search should force a text-only step")
+	}
+	g = nativeToolGuard{}
+	if !g.allow("grep", "{}", 3) || !g.allow("read", "{}", 3) || g.final(1, 3) || !g.final(2, 3) {
+		t.Fatal("reserve final step")
+	}
+	if !g.allow("grep", "{}", 3) || g.allow("write", "{}", 3) {
+		t.Fatal("batch exceeded budget")
+	}
+}
