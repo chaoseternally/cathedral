@@ -2545,10 +2545,10 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
   min-width: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 20px 24px 24px;
+  padding: 24px 28px 28px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 18px;
   scrollbar-width: thin;
   scrollbar-color: var(--border-strong) var(--bg-elev);
 }
@@ -2571,7 +2571,7 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  padding-bottom: 12px;
+  padding-bottom: 14px;
   border-bottom: 1px solid var(--border-subtle);
 }
 
@@ -2586,17 +2586,197 @@ body.resizing-y, body.resizing-y * { cursor: row-resize !important; user-select:
 
 .settings-section-head h3 {
   margin: 0;
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 600;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.015em;
   color: var(--text);
 }
 
 .settings-sub {
-  margin: 3px 0 0;
+  margin: 4px 0 0;
   font-size: 12px;
-  line-height: 1.45;
+  line-height: 1.5;
   color: var(--text-dim);
+}
+
+/* ---------- Settings: Neo-Minimalism / Swiss-inspired surfaces ---------- */
+.settings-modal .settings-content .settings-meta-bar {
+  padding: 2px 0 12px;
+  border: 0;
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 0;
+  background: transparent;
+  font-size: 12px;
+}
+
+.settings-modal .settings-content .cat-switch-row:not(.is-bare) {
+  padding: 10px 0;
+  border: 0;
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 0;
+  background: transparent;
+}
+
+.settings-modal .settings-content .cat-switch-row:not(.is-bare):hover:not(:disabled) {
+  border-color: var(--border-subtle);
+  background: transparent;
+}
+
+.settings-modal .settings-content .cat-switch-row:not(.is-bare):hover:not(:disabled) .cat-switch-label {
+  color: var(--text);
+}
+
+.settings-modal .settings-content .ctx-switches {
+  gap: 0;
+}
+
+.settings-modal .settings-content .cat-field__label,
+.settings-modal .settings-content .field-label > span:first-child {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-dim);
+}
+
+.settings-modal .settings-content .cat-input-shell,
+.settings-modal .settings-content .cat-textarea,
+.settings-modal .settings-content .cat-select__trigger {
+  border-color: transparent;
+  background: var(--bg-panel);
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.settings-modal .settings-content .cat-input-shell:hover,
+.settings-modal .settings-content .cat-textarea:hover:not(:disabled),
+.settings-modal .settings-content .cat-select__trigger:hover:not(:disabled) {
+  border-color: var(--border-subtle);
+  background: var(--bg-hover);
+}
+
+.settings-modal .settings-content .cat-input-shell:focus-within,
+.settings-modal .settings-content .cat-textarea:focus,
+.settings-modal .settings-content .cat-select__trigger:focus-visible {
+  border-color: var(--border-focus);
+  background: var(--bg);
+}
+
+.settings-modal .settings-content .cat-textarea {
+  resize: none;
+}
+
+.settings-modal .settings-content :is(.hook-form-card, .role-form-card, .plugin-scope-card) :is(.cat-input-shell, .cat-textarea, .cat-select__trigger) {
+  background: var(--bg);
+}
+
+/* Flat hairline lists instead of nested bordered boxes */
+.settings-modal .settings-content .plugins-list,
+.settings-modal .settings-content .role-list,
+.settings-modal .settings-content .hook-list,
+.settings-modal .settings-content .skills-list,
+.settings-modal .settings-content .policy-rules {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
+}
+
+.settings-modal .settings-content .plugin-row-head,
+.settings-modal .settings-content .role-row-head,
+.settings-modal .settings-content .hook-row,
+.settings-modal .settings-content .skills-row,
+.settings-modal .settings-content .policy-rule-row,
+.settings-modal .settings-content .hook-log-row {
+  padding-left: 0;
+  padding-right: 0;
+}
+
+.settings-modal .settings-content .plugin-row-head:hover,
+.settings-modal .settings-content .role-row-head:hover,
+.settings-modal .settings-content .hook-row:hover,
+.settings-modal .settings-content .skills-row:hover {
+  background: transparent;
+}
+
+.settings-modal .settings-content .plugin-details,
+.settings-modal .settings-content .role-details {
+  padding: 12px 0 14px 20px;
+  border-top: 0;
+  background: transparent;
+}
+
+.settings-modal .settings-content .provider-card {
+  border: 0;
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 0;
+  background: transparent;
+  padding: 0 0 18px;
+}
+
+.settings-modal .settings-content .provider-card:last-of-type {
+  border-bottom: 0;
+  padding-bottom: 4px;
+}
+
+.settings-modal .settings-content .provider-card.provider-card--err {
+  border: 1px solid var(--ds-err-border);
+  border-radius: var(--ds-radius-md);
+  background: var(--ds-err-soft);
+  padding: 10px 12px;
+}
+
+.settings-modal .settings-content .hook-form-card,
+.settings-modal .settings-content .role-form-card,
+.settings-modal .settings-content .plugin-scope-card {
+  border: 0;
+  border-radius: 10px;
+  background: var(--bg-panel);
+  padding: 14px 16px;
+}
+
+.settings-modal .settings-content .policy-preset-card,
+.settings-modal .settings-content .theme-opt {
+  border-color: transparent;
+  background: var(--bg-panel);
+}
+
+.settings-modal .settings-content .policy-preset-card:hover,
+.settings-modal .settings-content .theme-opt:hover {
+  border-color: var(--border-subtle);
+  background: var(--bg-hover);
+}
+
+.settings-modal .settings-content .policy-preset-card.active,
+.settings-modal .settings-content .theme-opt.active {
+  border-color: var(--accent);
+  background: var(--bg-active);
+}
+
+.settings-modal .settings-content .policy-preset-card.danger.active {
+  border-color: var(--ds-warn-border);
+  background: var(--ds-warn-soft);
+}
+
+.settings-modal .settings-content .policy-segmented {
+  border-color: transparent;
+  background: var(--bg-panel);
+  padding: 2px;
+  gap: 2px;
+  border-radius: 8px;
+}
+
+.settings-modal .settings-content .policy-seg-btn {
+  border-right: 0;
+  border-radius: 6px;
+  padding: 4px 10px;
+}
+
+.settings-modal .settings-content .cat-empty {
+  border: 0;
+  background: transparent;
+  padding: 28px 12px;
+}
+
+.settings-modal .settings-content .cat-empty__icon {
+  background: var(--bg-panel);
 }
 
 /* Narrow viewport: navigation moves above the scrolling content */

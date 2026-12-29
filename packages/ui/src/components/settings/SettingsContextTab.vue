@@ -77,16 +77,20 @@ const budgetLabel = computed(() =>
     </span>
   </div>
 
-  <div v-if="selectedModelLimit > 0" class="settings-meta-bar">
-    <span>{{ t('selectedModelContextWindow') }}</span>
-    <strong class="mono">{{ fmtTokenCount(selectedModelLimit) }} {{ t('tokensLong') }}</strong>
-  </div>
-  <div v-else-if="selectedModelKey" class="settings-meta-bar">
-    <span>{{ t('modelContextWindow') }}</span>
-    <span>{{ t('providerDidNotReportALimit') }}</span>
-  </div>
+  <div class="ctx-rows">
+    <div v-if="selectedModelLimit > 0" class="ctx-row">
+      <div class="ctx-row-copy">
+        <span class="ctx-row-label">{{ t('selectedModelContextWindow') }}</span>
+      </div>
+      <strong class="mono ctx-row-stat">{{ fmtTokenCount(selectedModelLimit) }} {{ t('tokensLong') }}</strong>
+    </div>
+    <div v-else-if="selectedModelKey" class="ctx-row">
+      <div class="ctx-row-copy">
+        <span class="ctx-row-label">{{ t('modelContextWindow') }}</span>
+      </div>
+      <span class="ctx-row-dim">{{ t('providerDidNotReportALimit') }}</span>
+    </div>
 
-  <div class="ctx-switches">
     <CatSwitch
       v-model="compactEnabled"
       :label="t('autoCompaction')"
@@ -98,64 +102,85 @@ const budgetLabel = computed(() =>
       :label="t('loadProjectInstructionsAutomaticallyAGENTSMd')"
       :description="t('includeInstructionsFromTheWorkspaceRoot')"
     />
-  </div>
 
-  <div class="field-grid--2">
-    <CatInput
-      :model-value="compactLimit"
-      type="number"
-      size="sm"
-      mono
-      :suffix="t('tokens')"
-      :label="t('fallbackContextLimit')"
-      :min="1000"
-      :max="2000000"
-      :step="1000"
-      @update:model-value="(value) => (compactLimit = Number(value))"
-    />
-    <CatInput
-      :model-value="compactPercent"
-      type="number"
-      size="sm"
-      mono
-      suffix="%"
-      :label="t('autoCompactionThreshold')"
-      :min="1"
-      :max="100"
-      :step="5"
-      @update:model-value="(value) => (compactPercent = Number(value))"
-    />
-    <CatInput
-      :model-value="compactKeep"
-      type="number"
-      size="sm"
-      mono
-      :suffix="t('msgs')"
-      :label="t('recentMessagesKeptVerbatim')"
-      :min="2"
-      :max="40"
-      :step="1"
-      @update:model-value="(value) => (compactKeep = Number(value))"
-    />
-    <CatInput
-      :model-value="compactReserve"
-      type="number"
-      size="sm"
-      mono
-      :suffix="t('tokens')"
-      :label="t('responseReserve')"
-      :min="0"
-      :max="1000000"
-      :step="256"
-      @update:model-value="(value) => (compactReserve = Number(value))"
-    />
+    <div class="ctx-row">
+      <span class="ctx-row-label">{{ t('fallbackContextLimit') }}</span>
+      <div class="ctx-row-control">
+        <CatInput
+          :model-value="compactLimit"
+          type="number"
+          size="sm"
+          mono
+          :suffix="t('tokens')"
+          :aria-label="t('fallbackContextLimit')"
+          :min="1000"
+          :max="2000000"
+          :step="1000"
+          @update:model-value="(value) => (compactLimit = Number(value))"
+        />
+      </div>
+    </div>
+
+    <div class="ctx-row">
+      <span class="ctx-row-label">{{ t('autoCompactionThreshold') }}</span>
+      <div class="ctx-row-control">
+        <CatInput
+          :model-value="compactPercent"
+          type="number"
+          size="sm"
+          mono
+          suffix="%"
+          :aria-label="t('autoCompactionThreshold')"
+          :min="1"
+          :max="100"
+          :step="5"
+          @update:model-value="(value) => (compactPercent = Number(value))"
+        />
+      </div>
+    </div>
+
+    <div class="ctx-row">
+      <span class="ctx-row-label">{{ t('recentMessagesKeptVerbatim') }}</span>
+      <div class="ctx-row-control">
+        <CatInput
+          :model-value="compactKeep"
+          type="number"
+          size="sm"
+          mono
+          :suffix="t('msgs')"
+          :aria-label="t('recentMessagesKeptVerbatim')"
+          :min="2"
+          :max="40"
+          :step="1"
+          @update:model-value="(value) => (compactKeep = Number(value))"
+        />
+      </div>
+    </div>
+
+    <div class="ctx-row">
+      <span class="ctx-row-label">{{ t('responseReserve') }}</span>
+      <div class="ctx-row-control">
+        <CatInput
+          :model-value="compactReserve"
+          type="number"
+          size="sm"
+          mono
+          :suffix="t('tokens')"
+          :aria-label="t('responseReserve')"
+          :min="0"
+          :max="1000000"
+          :step="256"
+          @update:model-value="(value) => (compactReserve = Number(value))"
+        />
+      </div>
+    </div>
   </div>
 
   <div class="ctx-prompts">
     <CatTextarea
       v-model="globalSystemPrompt"
       size="sm"
-      :rows="4"
+      :rows="3"
       :label="t('globalSystemPrompt')"
       :placeholder="t('globalSystemPromptPlaceholder')"
     />
@@ -174,7 +199,7 @@ const budgetLabel = computed(() =>
     <CatTextarea
       v-model="projectSystemPrompt"
       size="sm"
-      :rows="4"
+      :rows="3"
       :label="`${t('projectSystemPrompt')} (${activeProject.name})`"
       :placeholder="t('projectSystemPromptPlaceholder')"
     />
@@ -188,16 +213,58 @@ const budgetLabel = computed(() =>
 </template>
 
 <style scoped>
-.ctx-switches,
+.ctx-rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.ctx-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--ds-border-subtle);
+}
+
+.ctx-row:last-child {
+  border-bottom: 0;
+}
+
+.ctx-row-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ctx-row-label {
+  font-size: var(--ds-text-sm);
+  font-weight: 500;
+  color: var(--ds-text);
+}
+
+.ctx-row-stat {
+  font-size: var(--ds-text-sm);
+  font-weight: 600;
+  color: var(--ds-text);
+}
+
+.ctx-row-dim {
+  font-size: var(--ds-text-xs);
+  color: var(--ds-text-dim);
+}
+
+.ctx-row-control {
+  width: 152px;
+  flex: none;
+}
+
 .ctx-prompts,
 .ctx-project-prompt {
   display: flex;
   flex-direction: column;
   gap: 10px;
-}
-
-.ctx-prompts,
-.ctx-project-prompt {
   padding-top: 14px;
   border-top: 1px solid var(--ds-border-subtle);
 }
@@ -208,11 +275,10 @@ const budgetLabel = computed(() =>
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  padding-top: 4px;
 }
 
 .ctx-status {
-  font-size: var(--ds-text-sm);
+  font-size: var(--ds-text-xs);
   color: var(--ds-ok);
 }
 

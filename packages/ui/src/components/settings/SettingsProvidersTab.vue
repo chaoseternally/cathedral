@@ -46,6 +46,15 @@ const acpLaunchByProvider = reactive<
   Record<string, { command: string; args_text: string; env_text: string }>
 >({});
 const acpLaunchOpen = reactive<Record<string, boolean>>({});
+const expandedProviders = reactive<Record<string, boolean>>({});
+
+function isProviderExpanded(providerId: string): boolean {
+  return Boolean(expandedProviders[providerId]);
+}
+
+function toggleProvider(providerId: string) {
+  expandedProviders[providerId] = !expandedProviders[providerId];
+}
 
 function toggleAcpLaunch(providerId: string) {
   acpLaunchOpen[providerId] = !acpLaunchOpen[providerId];
@@ -159,180 +168,213 @@ function usageWindowOptions(usage: ProviderUsageStatus): CatSelectOption[] {
     </div>
   </div>
 
-  <div v-for="{ provider, usage, pref } in providerCards" :key="provider.id" class="provider-card">
-    <div class="provider-card-head">
-      <div>
-        <div class="provider-title">{{ provider.name }}</div>
-        <div class="provider-sub">{{ localizeServerMessage(provider.subtitle) }}</div>
-      </div>
-      <CatBadge :tone="provider.configured ? 'ok' : 'neutral'" mono :dot="provider.configured">
-        {{
-          provider.configured
-            ? provider.source + (provider.masked_hint ? ' · ' + provider.masked_hint : '')
-            : t('unconfigured')
-        }}
-      </CatBadge>
-    </div>
-
-    <div v-if="provider.id === 'opencode-go'" class="field-grid">
-      <CatInput
-        v-model="opencodeBaseUrl"
-        label="Base URL"
-        size="sm"
-        mono
-        placeholder="https://opencode.ai/zen/go/v1"
-      />
-      <CatInput
-        v-model="opencodeKey"
-        type="password"
-        label="API Key"
-        size="sm"
-        :placeholder="
-          provider.configured
-            ? t('keySaved') + provider.masked_hint + t('enterAReplacement')
-            : t('pasteOpenCodeGoAPIKey')
-        "
-      />
-      <div class="card-actions">
-        <CatButton variant="primary" size="sm" @click="saveOpenCode">{{ t('save') }}</CatButton>
-        <CatButton v-if="provider.source === 'vault'" variant="danger" size="sm" @click="disconnectProvider('opencode-go')">
-          {{ t('disconnect') }}
-        </CatButton>
-      </div>
-    </div>
-
-    <div v-else-if="provider.id === 'openai-codex'" class="field-grid">
-      <CatInput
-        v-model="codexToken"
-        type="password"
-        label="OAuth Access Token"
-        size="sm"
-        :placeholder="
-          provider.configured
-            ? t('tokenSaved') + provider.masked_hint + t('enterAReplacement')
-            : t('pasteOAuthAccessToken')
-        "
-      />
-      <div class="card-actions">
-        <CatButton variant="secondary" size="sm" @click="startCodexOAuth">{{ t('signInViaOAuthPKCE') }}</CatButton>
-        <CatButton variant="primary" size="sm" @click="saveCodex">{{ t('saveToken') }}</CatButton>
-        <CatButton v-if="provider.source === 'vault'" variant="danger" size="sm" @click="disconnectProvider('openai-codex')">
-          {{ t('disconnect') }}
-        </CatButton>
-      </div>
-    </div>
-
-    <div v-else-if="isAcpProvider(provider)" class="field-grid">
-      <div class="provider-acp-meta">
-        <div class="provider-acp-lines">
-          <div class="provider-sub mono">
+  <div class="provider-list">
+    <div
+      v-for="{ provider, usage, pref } in providerCards"
+      :key="provider.id"
+      class="provider-row"
+      :class="{ 'is-expanded': isProviderExpanded(provider.id) }"
+    >
+      <button
+        type="button"
+        class="provider-row-head"
+        :aria-expanded="isProviderExpanded(provider.id)"
+        @click="toggleProvider(provider.id)"
+      >
+        <CatIcon
+          :name="isProviderExpanded(provider.id) ? 'chevron-down' : 'chevron-right'"
+          :size="12"
+          class="provider-chev"
+          aria-hidden="true"
+        />
+        <span class="provider-row-main">
+          <span class="provider-title">{{ provider.name }}</span>
+          <span class="provider-sub">
+            {{ localizeServerMessage(provider.subtitle) }}
+            <template v-if="provider.configured && modelCountFor(provider.id)">
+              · {{ t('connectedModels') }}: {{ modelCountFor(provider.id) }}
+            </template>
+          </span>
+        </span>
+        <span class="provider-row-right">
+          <UsageMeter
+            v-if="usage && usage.status === 'ready' && usage.windows.length"
+            :remaining="usage.windows[0].remaining_percent"
+            :countdown="formatResetCountdown(usage.windows[0].resets_at, nowSec)"
+            :tone="usagePaceTone(usage.windows[0], nowSec)"
+          />
+          <CatBadge :tone="provider.configured ? 'ok' : 'neutral'" mono :dot="provider.configured">
             {{
               provider.configured
-                ? `${t('connectedModels')}: ${modelCountFor(provider.id)}`
-                : acpInstallHintFor(provider)
+                ? provider.source + (provider.masked_hint ? ' · ' + provider.masked_hint : '')
+                : t('unconfigured')
             }}
-          </div>
-          <div class="provider-sub mono" :class="{ 'provider-auth-warn': acpAuthWarn(provider) }">
-            {{ acpAuthText(provider) }}
-          </div>
-        </div>
-        <div class="card-actions">
-          <CatButton variant="secondary" size="sm" @click="workspace.checkAcpAuth(provider.id, true)">
-            {{ t('checkSignIn') }}
-          </CatButton>
-          <CatButton
-            variant="ghost"
-            size="sm"
-            :aria-expanded="Boolean(acpLaunchOpen[provider.id])"
-            @click="toggleAcpLaunch(provider.id)"
-          >
-            <CatIcon :name="acpLaunchOpen[provider.id] ? 'chevron-down' : 'chevron-right'" :size="12" />
-            {{ t('launchCommand') }}
-          </CatButton>
-        </div>
-      </div>
-      <div v-if="acpLaunchOpen[provider.id]" class="provider-acp-launch">
-        <CatInput
-          v-model="acpLaunchFor(provider.id).command"
-          :label="t('launchCommand')"
-          size="sm"
-          mono
-          :placeholder="t('commandBlankForProviderPATH')"
-        />
-        <CatTextarea
-          v-model="acpLaunchFor(provider.id).args_text"
-          :rows="2"
-          mono
-          :placeholder="t('argumentsOnePerLineBlankFor')"
-        />
-        <CatTextarea
-          v-model="acpLaunchFor(provider.id).env_text"
-          :rows="2"
-          mono
-          :placeholder="t('environmentOneKEYVALUEPerLine')"
-        />
-        <div class="card-actions">
-          <CatButton
-            variant="primary"
-            size="sm"
-            @click="workspace.saveAcpLaunch(provider.id, { ...acpLaunchFor(provider.id) })"
-          >
-            {{ t('saveLaunchSettings') }}
-          </CatButton>
-        </div>
-      </div>
-    </div>
+          </CatBadge>
+        </span>
+      </button>
 
-    <div v-else-if="provider.plugin_id" class="field-grid">
-      <div class="provider-sub mono">
-        {{ t('connectedModels') }}: {{ modelCountFor(provider.id) }} · plugin:{{ provider.plugin_id }}
-      </div>
-      <div v-if="provider.base_url" class="provider-sub mono">{{ provider.base_url }}</div>
-    </div>
-
-    <div
-      v-if="usage && pref"
-      class="provider-usage-block"
-    >
-      <template v-if="usage.status === 'ready'">
-        <div
-          v-for="win in usage.windows"
-          :key="win.id"
-          class="provider-usage-row"
-        >
-          <span class="provider-sub">{{ localizeUsageWindowLabel(win.label) }}</span>
-          <UsageMeter
-            :remaining="win.remaining_percent"
-            :countdown="formatResetCountdown(win.resets_at, nowSec)"
-            :tone="usagePaceTone(win, nowSec)"
+      <div v-if="isProviderExpanded(provider.id)" class="provider-row-body">
+        <div v-if="provider.id === 'opencode-go'" class="field-grid">
+          <CatInput
+            v-model="opencodeBaseUrl"
+            label="Base URL"
+            size="sm"
+            mono
+            placeholder="https://opencode.ai/zen/go/v1"
           />
-        </div>
-        <div v-if="usage.windows.length" class="provider-usage-prefs">
-          <div class="provider-usage-pref-row">
-            <span class="provider-sub">{{ t('showInUsageBar') }}</span>
-            <CatSwitch
-              :model-value="pref.visible"
-              :aria-label="`${provider.name}: ${t('showInUsageBar')}`"
-              @update:model-value="(val: boolean) => setProviderUsageVisible(usage.provider, val)"
-            />
+          <CatInput
+            v-model="opencodeKey"
+            type="password"
+            label="API Key"
+            size="sm"
+            :placeholder="
+              provider.configured
+                ? t('keySaved') + provider.masked_hint + t('enterAReplacement')
+                : t('pasteOpenCodeGoAPIKey')
+            "
+          />
+          <div class="card-actions">
+            <CatButton variant="primary" size="sm" @click="saveOpenCode">{{ t('save') }}</CatButton>
+            <CatButton v-if="provider.source === 'vault'" variant="danger" size="sm" @click="disconnectProvider('opencode-go')">
+              {{ t('disconnect') }}
+            </CatButton>
           </div>
-          <div class="provider-usage-pref-row">
-            <span class="provider-sub">{{ t('primaryQuotaWindow') }}</span>
-            <div class="provider-usage-window-select">
-              <CatSelect
-                :model-value="pref.windowId"
-                :options="usageWindowOptions(usage)"
-                :title="t('primaryQuotaWindow')"
+        </div>
+
+        <div v-else-if="provider.id === 'openai-codex'" class="field-grid">
+          <CatInput
+            v-model="codexToken"
+            type="password"
+            label="OAuth Access Token"
+            size="sm"
+            :placeholder="
+              provider.configured
+                ? t('tokenSaved') + provider.masked_hint + t('enterAReplacement')
+                : t('pasteOAuthAccessToken')
+            "
+          />
+          <div class="card-actions">
+            <CatButton variant="secondary" size="sm" @click="startCodexOAuth">{{ t('signInViaOAuthPKCE') }}</CatButton>
+            <CatButton variant="primary" size="sm" @click="saveCodex">{{ t('saveToken') }}</CatButton>
+            <CatButton v-if="provider.source === 'vault'" variant="danger" size="sm" @click="disconnectProvider('openai-codex')">
+              {{ t('disconnect') }}
+            </CatButton>
+          </div>
+        </div>
+
+        <div v-else-if="isAcpProvider(provider)" class="field-grid">
+          <div class="provider-acp-meta">
+            <div class="provider-acp-lines">
+              <div class="provider-sub mono">
+                {{
+                  provider.configured
+                    ? `${t('connectedModels')}: ${modelCountFor(provider.id)}`
+                    : acpInstallHintFor(provider)
+                }}
+              </div>
+              <div class="provider-sub mono" :class="{ 'provider-auth-warn': acpAuthWarn(provider) }">
+                {{ acpAuthText(provider) }}
+              </div>
+            </div>
+            <div class="card-actions">
+              <CatButton variant="secondary" size="sm" @click="workspace.checkAcpAuth(provider.id, true)">
+                {{ t('checkSignIn') }}
+              </CatButton>
+              <CatButton
+                variant="ghost"
                 size="sm"
-                compact
-                @update:model-value="(val: string) => setProviderUsagePrimaryWindow(usage.provider, val)"
-              />
+                :aria-expanded="Boolean(acpLaunchOpen[provider.id])"
+                @click="toggleAcpLaunch(provider.id)"
+              >
+                <CatIcon :name="acpLaunchOpen[provider.id] ? 'chevron-down' : 'chevron-right'" :size="12" />
+                {{ t('launchCommand') }}
+              </CatButton>
+            </div>
+          </div>
+          <div v-if="acpLaunchOpen[provider.id]" class="provider-acp-launch">
+            <CatInput
+              v-model="acpLaunchFor(provider.id).command"
+              :label="t('launchCommand')"
+              size="sm"
+              mono
+              :placeholder="t('commandBlankForProviderPATH')"
+            />
+            <CatTextarea
+              v-model="acpLaunchFor(provider.id).args_text"
+              :rows="2"
+              mono
+              :placeholder="t('argumentsOnePerLineBlankFor')"
+            />
+            <CatTextarea
+              v-model="acpLaunchFor(provider.id).env_text"
+              :rows="2"
+              mono
+              :placeholder="t('environmentOneKEYVALUEPerLine')"
+            />
+            <div class="card-actions">
+              <CatButton
+                variant="primary"
+                size="sm"
+                @click="workspace.saveAcpLaunch(provider.id, { ...acpLaunchFor(provider.id) })"
+              >
+                {{ t('saveLaunchSettings') }}
+              </CatButton>
             </div>
           </div>
         </div>
-      </template>
-      <div v-else-if="usage.message" class="provider-sub mono">
-        {{ t('limits') }} {{ localizeServerMessage(usage.message) }}
+
+        <div v-else-if="provider.plugin_id" class="field-grid">
+          <div class="provider-sub mono">
+            {{ t('connectedModels') }}: {{ modelCountFor(provider.id) }} · plugin:{{ provider.plugin_id }}
+          </div>
+          <div v-if="provider.base_url" class="provider-sub mono">{{ provider.base_url }}</div>
+        </div>
+
+        <div
+          v-if="usage && pref"
+          class="provider-usage-block"
+        >
+          <template v-if="usage.status === 'ready'">
+            <div
+              v-for="win in usage.windows"
+              :key="win.id"
+              class="provider-usage-row"
+            >
+              <span class="provider-sub">{{ localizeUsageWindowLabel(win.label) }}</span>
+              <UsageMeter
+                :remaining="win.remaining_percent"
+                :countdown="formatResetCountdown(win.resets_at, nowSec)"
+                :tone="usagePaceTone(win, nowSec)"
+              />
+            </div>
+            <div v-if="usage.windows.length" class="provider-usage-prefs">
+              <div class="provider-usage-pref-row">
+                <span class="provider-sub">{{ t('showInUsageBar') }}</span>
+                <CatSwitch
+                  :model-value="pref.visible"
+                  :aria-label="`${provider.name}: ${t('showInUsageBar')}`"
+                  @update:model-value="(val: boolean) => setProviderUsageVisible(usage.provider, val)"
+                />
+              </div>
+              <div class="provider-usage-pref-row">
+                <span class="provider-sub">{{ t('primaryQuotaWindow') }}</span>
+                <div class="provider-usage-window-select">
+                  <CatSelect
+                    :model-value="pref.windowId"
+                    :options="usageWindowOptions(usage)"
+                    :title="t('primaryQuotaWindow')"
+                    size="sm"
+                    compact
+                    @update:model-value="(val: string) => setProviderUsagePrimaryWindow(usage.provider, val)"
+                  />
+                </div>
+              </div>
+            </div>
+          </template>
+          <div v-else-if="usage.message" class="provider-sub mono">
+            {{ t('limits') }} {{ localizeServerMessage(usage.message) }}
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -352,6 +394,68 @@ function usageWindowOptions(usage: ProviderUsageStatus): CatSelectOption[] {
 .provider-err-line {
   font-size: var(--ds-text-xs);
   color: var(--ds-err);
+}
+
+.provider-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.provider-row {
+  display: flex;
+  flex-direction: column;
+  border-bottom: 1px solid var(--ds-border-subtle);
+}
+
+.provider-row:last-child {
+  border-bottom: 0;
+}
+
+.provider-row-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 12px 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.provider-chev {
+  flex: none;
+  color: var(--ds-text-dim);
+}
+
+.provider-row-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.provider-row-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.provider-row-right :deep(.cat-badge) {
+  height: 18px;
+  padding: 0 6px;
+  font-size: 10.5px;
+  border-color: transparent;
+}
+
+.provider-row-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 4px 0 16px 22px;
 }
 
 .provider-acp-meta {
