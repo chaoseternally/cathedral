@@ -869,29 +869,32 @@ onBeforeUnmount(() => {
 .diff-scope-filter {
   display: inline-flex;
   align-items: center;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  overflow: hidden;
+  gap: 2px;
+  padding: 2px;
+  border: 0;
+  border-radius: var(--ds-radius-md);
+  background: var(--ds-bg-panel);
 }
 
 .diff-filter-btn {
   border: 0;
+  border-radius: var(--ds-radius-sm);
   background: transparent;
-  color: var(--text-muted);
-  font-size: 10.5px;
+  color: var(--ds-text-muted);
+  font-size: var(--ds-text-xs);
   padding: 2px 7px;
   cursor: pointer;
 }
 
 .diff-filter-btn:hover {
-  color: var(--text);
-  background: var(--bg-hover);
+  color: var(--ds-text);
+  background: var(--ds-bg-hover);
 }
 
 .diff-filter-btn.active {
-  background: var(--bg-active, var(--bg-hover));
-  color: var(--text);
-  font-weight: 600;
+  background: var(--ds-bg-elev);
+  color: var(--ds-text);
+  font-weight: 500;
 }
 
 .commit-meta-bar {
@@ -918,10 +921,10 @@ onBeforeUnmount(() => {
 .commit-ref-badge {
   font-size: 10px;
   padding: 1px 6px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--bg);
-  color: var(--accent);
+  border-radius: var(--ds-radius-pill);
+  border: 0;
+  background: var(--ds-accent-soft);
+  color: var(--ds-accent);
 }
 
 .commit-meta-sub {
@@ -950,6 +953,9 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 6px;
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .diff-outline-toggle {
@@ -958,26 +964,25 @@ onBeforeUnmount(() => {
   justify-content: center;
   width: 22px;
   height: 22px;
-  border: 1px solid transparent;
-  border-radius: 4px;
+  border: 0;
+  border-radius: var(--ds-radius-sm);
   background: transparent;
-  color: var(--text-muted);
+  color: var(--ds-text-muted);
   cursor: pointer;
 }
 
 .diff-outline-toggle:hover,
 .diff-outline-toggle.active {
-  color: var(--text);
-  background: var(--bg-hover);
-  border-color: var(--border);
+  color: var(--ds-text);
+  background: var(--ds-bg-hover);
 }
 
 .diff-viewed-progress {
-  font-size: 10.5px;
+  font-size: var(--ds-text-xs);
   padding: 1px 6px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--ds-ok, #4ade80) 15%, transparent);
-  color: var(--ds-ok, #4ade80);
+  border-radius: var(--ds-radius-pill);
+  background: var(--ds-ok-soft);
+  color: var(--ds-ok);
 }
 
 .diff-body-wrap {
@@ -1033,18 +1038,18 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--ds-ok, #4ade80);
+  color: var(--ds-ok);
 }
 
 .diff-outline-dot {
   width: 6px;
   height: 6px;
   border-radius: 999px;
-  background: var(--ds-warn, var(--accent));
+  background: var(--ds-warn);
 }
 
 .diff-outline-dot.staged {
-  background: var(--ds-ok, #4ade80);
+  background: var(--ds-ok);
 }
 
 .diff-outline-names {
@@ -1083,30 +1088,30 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 4px;
   padding: 2px 7px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  font-size: 10.5px;
-  color: var(--text-muted);
+  border: 0;
+  border-radius: var(--ds-radius-sm);
+  background: var(--ds-bg-panel);
+  font-size: var(--ds-text-xs);
+  color: var(--ds-text-muted);
   cursor: pointer;
   user-select: none;
 }
 
 .vd-viewed-pill:hover {
-  color: var(--text);
-  border-color: var(--accent);
+  color: var(--ds-text);
+  background: var(--ds-bg-hover);
 }
 
 .vd-viewed-pill.checked {
-  color: var(--ds-ok, #4ade80);
-  border-color: color-mix(in srgb, var(--ds-ok, #4ade80) 55%, var(--border));
-  background: color-mix(in srgb, var(--ds-ok, #4ade80) 12%, transparent);
+  color: var(--ds-ok);
+  background: var(--ds-ok-soft);
 }
 
 .vd-viewed-checkbox {
   margin: 0;
   width: 11px;
   height: 11px;
-  accent-color: var(--ds-ok, #4ade80);
+  accent-color: var(--ds-ok);
   cursor: pointer;
 }
 

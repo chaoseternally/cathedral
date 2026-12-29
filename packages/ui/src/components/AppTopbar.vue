@@ -80,17 +80,16 @@ const widgets = computed(() =>
   max-width: 320px;
   padding: 0 8px 0 10px;
   border-radius: var(--ds-radius-sm);
-  border: 1px solid var(--ds-border-subtle);
-  background: transparent;
+  border: 1px solid transparent;
+  background: var(--ds-bg-panel);
   color: var(--ds-text-dim);
-  font-size: 12px;
+  font-size: var(--ds-text-sm);
   cursor: pointer;
   overflow: hidden;
-  transition: border-color var(--ds-dur-fast) var(--ds-ease), color var(--ds-dur-fast) var(--ds-ease), background-color var(--ds-dur-fast) var(--ds-ease);
+  transition: color var(--ds-dur-fast) var(--ds-ease), background-color var(--ds-dur-fast) var(--ds-ease);
 }
 
 .cmd-trigger:hover {
-  border-color: var(--ds-border);
   background: var(--ds-bg-hover);
   color: var(--ds-text-muted);
 }

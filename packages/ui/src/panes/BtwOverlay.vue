@@ -124,11 +124,12 @@ async function copyAnswer() {
 }
 .btw-badge {
   flex: none;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--accent);
-  border: 1px solid var(--accent-border);
-  border-radius: 99px;
+  font-size: var(--ds-text-xs);
+  font-weight: 500;
+  color: var(--ds-accent);
+  background: var(--ds-accent-soft);
+  border: 0;
+  border-radius: var(--ds-radius-pill);
   padding: 1px 7px;
 }
 .btw-question {
@@ -172,10 +173,11 @@ async function copyAnswer() {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 11px;
-  color: var(--text-muted);
-  border: 1px solid var(--border);
-  border-radius: 99px;
+  font-size: var(--ds-text-xs);
+  color: var(--ds-text-muted);
+  background: var(--ds-bg-panel);
+  border: 0;
+  border-radius: var(--ds-radius-pill);
   padding: 2px 8px;
 }
 .btw-tool-name {

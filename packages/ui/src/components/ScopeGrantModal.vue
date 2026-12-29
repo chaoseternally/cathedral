@@ -93,7 +93,7 @@ async function decide(approved: boolean) {
 .scope-grant-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 0;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -104,10 +104,12 @@ async function decide(approved: boolean) {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 8px 10px;
-  border: 1px solid var(--ds-border);
-  border-radius: var(--ds-radius-md);
-  background: var(--ds-bg);
+  padding: 9px 0;
+  border-bottom: 1px solid var(--ds-border-subtle);
+}
+
+.scope-grant-row:last-child {
+  border-bottom: 0;
 }
 
 .scope-grant-text {

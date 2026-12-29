@@ -942,18 +942,23 @@ async function savePluginSettings(info: ExtendedPluginInfo) {
   box-sizing: border-box;
   min-height: 44px;
   padding: 6px 8px;
-  border: 1px solid var(--ds-border-subtle);
+  border: 1px solid transparent;
   border-radius: var(--ds-radius-sm);
   background: var(--ds-bg);
   color: var(--ds-text);
   font-size: var(--ds-text-xs);
   line-height: 1.4;
   resize: none;
+  transition: border-color var(--ds-dur-fast) var(--ds-ease);
+}
+
+.plugin-scope-binds-input:hover {
+  border-color: var(--ds-border-subtle);
 }
 
 .plugin-scope-binds-input:focus {
   outline: none;
-  border-color: var(--ds-border);
+  border-color: var(--ds-border-focus);
 }
 
 .plugin-scope-binds-actions {
@@ -1211,11 +1216,23 @@ async function savePluginSettings(info: ExtendedPluginInfo) {
 .plugin-setting-input {
   max-width: 320px;
   padding: 5px 8px;
-  border: 1px solid var(--ds-border);
-  border-radius: var(--ds-radius-sm);
+  border: 1px solid transparent;
+  border-radius: var(--ds-radius-md);
   background: var(--ds-bg-panel);
   color: var(--ds-text);
   font-size: var(--ds-text-sm);
+  outline: none;
+  transition: border-color var(--ds-dur-fast) var(--ds-ease), background-color var(--ds-dur-fast) var(--ds-ease);
+}
+
+.plugin-setting-input:hover {
+  border-color: var(--ds-border-subtle);
+  background: var(--ds-bg-hover);
+}
+
+.plugin-setting-input:focus {
+  border-color: var(--ds-border-focus);
+  background: var(--ds-bg);
 }
 
 .plugin-setting-desc {

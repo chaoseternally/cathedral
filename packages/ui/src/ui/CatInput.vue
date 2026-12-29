@@ -105,9 +105,9 @@ const resolvedType = computed(() => {
 }
 
 .cat-field__label {
-  font-size: var(--ds-text-sm);
+  font-size: var(--ds-text-xs);
   font-weight: 500;
-  color: var(--ds-text-muted);
+  color: var(--ds-text-dim);
 }
 
 .cat-input-shell {
@@ -116,8 +116,8 @@ const resolvedType = computed(() => {
   gap: 6px;
   padding: 0 9px;
   border-radius: var(--ds-radius-md);
-  border: 1px solid var(--ds-border-strong);
-  background: var(--ds-bg);
+  border: 1px solid transparent;
+  background: var(--ds-bg-panel);
   transition: border-color var(--ds-dur-fast) var(--ds-ease), background-color var(--ds-dur-fast) var(--ds-ease);
 }
 
@@ -132,11 +132,13 @@ const resolvedType = computed(() => {
 }
 
 .cat-input-shell:hover:not(.is-disabled) {
-  border-color: var(--ds-text-dim);
+  border-color: var(--ds-border-subtle);
+  background: var(--ds-bg-hover);
 }
 
 .cat-input-shell:focus-within {
   border-color: var(--ds-border-focus);
+  background: var(--ds-bg);
 }
 
 .has-error .cat-input-shell {

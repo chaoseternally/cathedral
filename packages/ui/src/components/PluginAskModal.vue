@@ -74,7 +74,12 @@ function onCancel() {
       />
 
       <div v-else-if="ask.kind === 'select'" class="plugin-ask-options" role="radiogroup" :aria-label="t('answerOptions')">
-        <label v-for="option in ask.options" :key="option" class="plugin-ask-option">
+        <label
+          v-for="option in ask.options"
+          :key="option"
+          class="plugin-ask-option"
+          :class="{ 'is-selected': selected === option }"
+        >
           <input v-model="selected" type="radio" name="plugin-ask-option" :value="option" />
           <span>{{ option }}</span>
         </label>
@@ -112,9 +117,9 @@ function onCancel() {
 
 <style scoped>
 .plugin-ask-message {
-  margin: 0;
+  margin: 0 0 10px;
   color: var(--ds-text);
-  font-size: var(--ds-text-md);
+  font-size: var(--ds-text-base);
   line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
@@ -123,7 +128,7 @@ function onCancel() {
 .plugin-ask-options {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 
 .plugin-ask-option {
@@ -131,15 +136,25 @@ function onCancel() {
   align-items: center;
   gap: 8px;
   padding: 8px 10px;
-  border: 1px solid var(--ds-border);
+  border: 1px solid transparent;
   border-radius: var(--ds-radius-md);
-  background: var(--ds-bg);
+  background: var(--ds-bg-panel);
   color: var(--ds-text);
   font-size: var(--ds-text-base);
   cursor: pointer;
+  transition: background-color var(--ds-dur-fast) var(--ds-ease), border-color var(--ds-dur-fast) var(--ds-ease);
+}
+
+.plugin-ask-option input[type='radio'] {
+  accent-color: var(--ds-accent);
 }
 
 .plugin-ask-option:hover {
-  border-color: var(--ds-border-strong);
+  background: var(--ds-bg-hover);
+}
+
+.plugin-ask-option.is-selected {
+  background: var(--ds-bg-active);
+  border-color: var(--ds-border-subtle);
 }
 </style>

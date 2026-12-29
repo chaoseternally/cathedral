@@ -34,10 +34,10 @@ withDefaults(
   align-items: center;
   justify-content: center;
   text-align: center;
-  padding: 24px 20px;
+  padding: 28px 16px;
   border-radius: var(--ds-radius-md);
-  border: 1px solid var(--ds-border-subtle);
-  background: var(--ds-bg-panel);
+  border: 0;
+  background: transparent;
   gap: 6px;
 }
 
@@ -45,7 +45,7 @@ withDefaults(
   width: 34px;
   height: 34px;
   border-radius: var(--ds-radius-md);
-  background: var(--ds-bg-elev);
+  background: var(--ds-bg-panel);
   color: var(--ds-text-dim);
   display: inline-flex;
   align-items: center;

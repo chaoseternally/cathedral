@@ -1051,28 +1051,31 @@ watch(
 
 .git-status-tag {
   flex: none;
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 9.5px;
-  font-weight: 700;
-  border-radius: 3px;
-  border: 1px solid currentColor;
+  font-size: 10px;
+  font-weight: 600;
+  border-radius: var(--ds-radius-xs);
+  border: 0;
   line-height: 1;
 }
 
 .git-status-tag.is-add {
-  color: var(--ds-ok, #4ade80);
+  color: var(--ds-ok);
+  background: var(--ds-ok-soft);
 }
 
 .git-status-tag.is-mod {
-  color: var(--ds-warn, var(--accent));
+  color: var(--ds-warn);
+  background: var(--ds-warn-soft);
 }
 
 .git-status-tag.is-del {
-  color: var(--ds-err, var(--err));
+  color: var(--ds-err);
+  background: var(--ds-err-soft);
 }
 
 .git-row-actions {
@@ -1203,12 +1206,10 @@ watch(
   gap: 5px;
   border: 0;
   background: transparent;
-  color: var(--text-muted);
-  font-size: 10.5px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  padding: 0 2px;
+  color: var(--ds-text-dim);
+  font-size: var(--ds-text-xs);
+  font-weight: 500;
+  padding: 0 4px;
   cursor: pointer;
   text-align: left;
 }
@@ -1252,18 +1253,25 @@ watch(
 .git-new-branch-input {
   flex: 1;
   min-width: 0;
-  height: 24px;
-  padding: 0 6px;
-  font-size: 11px;
-  color: var(--text);
-  background: var(--bg-panel);
-  border: 1px solid var(--border);
-  border-radius: 4px;
+  height: 26px;
+  padding: 0 8px;
+  font-size: var(--ds-text-xs);
+  color: var(--ds-text);
+  background: var(--ds-bg-panel);
+  border: 1px solid transparent;
+  border-radius: var(--ds-radius-sm);
+  transition: border-color var(--ds-dur-fast) var(--ds-ease), background-color var(--ds-dur-fast) var(--ds-ease);
+}
+
+.git-new-branch-input:hover {
+  border-color: var(--ds-border-subtle);
+  background: var(--ds-bg-hover);
 }
 
 .git-new-branch-input:focus {
   outline: none;
-  border-color: var(--accent);
+  border-color: var(--ds-border-focus);
+  background: var(--ds-bg);
 }
 
 .git-branch-list,
@@ -1391,12 +1399,12 @@ watch(
 }
 
 .git-commit-ref {
-  font-size: 9.5px;
+  font-size: 10px;
   padding: 0 5px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  color: var(--accent);
-  background: var(--bg-panel);
+  border-radius: var(--ds-radius-pill);
+  border: 0;
+  color: var(--ds-accent);
+  background: var(--ds-accent-soft);
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;

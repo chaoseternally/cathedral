@@ -210,23 +210,33 @@ function childSnapshots(calls: readonly { child?: AcpChildSnapshot | null }[]): 
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  max-width: 100%;
+  min-width: 0;
   padding: 3px 8px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 6px;
-  background: var(--bg-elev);
-  color: var(--text-dim);
-  font-size: 11.5px;
+  border: 0;
+  border-radius: var(--ds-radius-sm);
+  background: var(--ds-bg-panel);
+  color: var(--ds-text-dim);
+  font-size: var(--ds-text-xs);
   cursor: pointer;
+  transition: background-color var(--ds-dur-fast) var(--ds-ease), color var(--ds-dur-fast) var(--ds-ease);
 }
 
 .agent-work__toggle:hover {
-  color: var(--text);
-  border-color: var(--border-strong);
+  color: var(--ds-text);
+  background: var(--ds-bg-hover);
+}
+
+.agent-work__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .agent-work__body {
   margin-top: 6px;
   padding-left: 10px;
-  border-left: 2px solid var(--border-subtle);
+  border-left: 1.5px solid var(--ds-border-subtle);
 }
 </style>

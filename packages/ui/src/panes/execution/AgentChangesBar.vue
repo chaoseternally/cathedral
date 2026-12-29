@@ -74,11 +74,11 @@ function openFile(path: string) {
 <style scoped>
 .turn-changes {
   margin-top: 8px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 7px;
-  background: var(--bg-elev);
+  border: 0;
+  border-radius: var(--ds-radius-md);
+  background: var(--ds-bg-panel);
   overflow: hidden;
-  font-size: 11.5px;
+  font-size: var(--ds-text-xs);
 }
 
 .turn-changes__bar {
@@ -113,11 +113,11 @@ function openFile(path: string) {
 }
 
 .turn-changes__stats .is-add {
-  color: var(--ok, #4ade80);
+  color: var(--ds-ok);
 }
 
 .turn-changes__stats .is-del {
-  color: var(--err, #f87171);
+  color: var(--ds-err);
 }
 
 .turn-changes__chev {
@@ -164,22 +164,26 @@ function openFile(path: string) {
 .turn-changes__op-badge {
   flex: none;
   padding: 0 5px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 4px;
+  border: 0;
+  border-radius: var(--ds-radius-xs);
+  background: var(--ds-bg-hover);
   font-size: 10px;
   line-height: 1.6;
-  color: var(--text-muted);
+  color: var(--ds-text-muted);
 }
 
 .turn-changes__op-badge--written {
-  color: var(--ok, #4ade80);
+  color: var(--ds-ok);
+  background: var(--ds-ok-soft);
 }
 
 .turn-changes__op-badge--deleted {
-  color: var(--err, #f87171);
+  color: var(--ds-err);
+  background: var(--ds-err-soft);
 }
 
 .turn-changes__op-badge--moved {
-  color: var(--accent);
+  color: var(--ds-accent);
+  background: var(--ds-accent-soft);
 }
 </style>

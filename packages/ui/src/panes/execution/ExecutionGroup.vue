@@ -97,11 +97,11 @@ function toggleExpanded() {
 
 <style scoped>
 .exec-group {
-  border: 1px solid var(--ds-border-subtle);
+  border: 1px solid transparent;
   border-radius: var(--ds-radius-md);
   background: var(--ds-bg-panel);
   overflow: hidden;
-  font-size: 12px;
+  font-size: var(--ds-text-sm);
 }
 
 .exec-group--running {
@@ -195,7 +195,7 @@ function toggleExpanded() {
 
 .exec-group-body {
   border-top: 1px solid var(--ds-border-subtle);
-  background: var(--ds-bg);
+  background: transparent;
 }
 
 .exec-status {
@@ -204,27 +204,24 @@ function toggleExpanded() {
   gap: 4px;
   padding: 1px 7px;
   border-radius: var(--ds-radius-pill);
-  border: 1px solid var(--ds-border);
-  font-size: 10.5px;
-  font-weight: 550;
+  border: 0;
+  font-size: var(--ds-text-xs);
+  font-weight: 500;
   white-space: nowrap;
 }
 
 .exec-status--run {
   color: var(--ds-accent);
-  border-color: var(--ds-accent-border);
   background: var(--ds-accent-soft);
 }
 
 .exec-status--err {
   color: var(--ds-err);
-  border-color: var(--ds-err-border);
   background: var(--ds-err-soft);
 }
 
 .exec-status--warn {
   color: var(--ds-warn);
-  border-color: var(--ds-warn-border);
   background: var(--ds-warn-soft);
 }
 

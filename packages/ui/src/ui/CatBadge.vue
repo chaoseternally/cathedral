@@ -31,7 +31,7 @@ withDefaults(
   flex: none;
   gap: 5px;
   border-radius: var(--ds-radius-pill);
-  border: 1px solid var(--ds-border);
+  border: 1px solid transparent;
   background: var(--ds-bg-panel);
   color: var(--ds-text-muted);
   font-weight: 500;
@@ -40,14 +40,14 @@ withDefaults(
 }
 
 .cat-badge--sm {
-  height: 20px;
-  padding: 0 7px;
+  height: 18px;
+  padding: 0 6px;
   font-size: var(--ds-text-xs);
 }
 
 .cat-badge--md {
-  height: 24px;
-  padding: 0 9px;
+  height: 22px;
+  padding: 0 8px;
   font-size: var(--ds-text-sm);
 }
 
@@ -61,37 +61,31 @@ withDefaults(
 
 .cat-badge--accent {
   background: var(--ds-accent-soft);
-  border-color: var(--ds-accent-border);
   color: var(--ds-accent);
 }
 
 .cat-badge--ok {
   background: var(--ds-ok-soft);
-  border-color: var(--ds-ok-border);
   color: var(--ds-ok);
 }
 
 .cat-badge--warn {
   background: var(--ds-warn-soft);
-  border-color: var(--ds-warn-border);
   color: var(--ds-warn);
 }
 
 .cat-badge--err {
   background: var(--ds-err-soft);
-  border-color: var(--ds-err-border);
   color: var(--ds-err);
 }
 
 .cat-badge--info {
   background: var(--ds-info-soft);
-  border-color: var(--ds-info-border);
   color: var(--ds-info);
 }
 
 .cat-badge--branch {
   background: var(--ds-branch-soft);
-  border-color: var(--ds-branch-border);
   color: var(--ds-branch);
 }
 </style>

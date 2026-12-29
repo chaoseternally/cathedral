@@ -47,14 +47,15 @@ function toggle() {
   justify-content: space-between;
   gap: 14px;
   width: 100%;
-  padding: 10px 12px;
-  border-radius: var(--ds-radius-md);
-  border: 1px solid var(--ds-border);
-  background: var(--ds-bg-panel);
+  padding: 10px 0;
+  border-radius: 0;
+  border: 0;
+  border-bottom: 1px solid var(--ds-border-subtle);
+  background: transparent;
   color: var(--ds-text);
   text-align: left;
   cursor: pointer;
-  transition: border-color var(--ds-dur-fast) var(--ds-ease), background-color var(--ds-dur-fast) var(--ds-ease);
+  transition: color var(--ds-dur-fast) var(--ds-ease), border-color var(--ds-dur-fast) var(--ds-ease);
 }
 
 .cat-switch-row.is-bare {
@@ -64,9 +65,8 @@ function toggle() {
   background: transparent;
 }
 
-.cat-switch-row:hover:not(:disabled):not(.is-bare) {
-  border-color: var(--ds-border-strong);
-  background: var(--ds-bg-elev);
+.cat-switch-row:hover:not(:disabled):not(.is-bare) .cat-switch-label {
+  color: var(--ds-text);
 }
 
 .cat-switch-row.is-disabled {

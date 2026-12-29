@@ -47,9 +47,9 @@ const defaultIcons: Record<CatCalloutTone, CatIconName> = {
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  padding: 11px 13px;
-  border-radius: var(--ds-radius-lg);
-  border: 1px solid var(--ds-border);
+  padding: 10px 12px;
+  border-radius: var(--ds-radius-md);
+  border: 1px solid transparent;
   background: var(--ds-bg-panel);
   color: var(--ds-text);
   font-size: var(--ds-text-sm);
@@ -89,31 +89,26 @@ const defaultIcons: Record<CatCalloutTone, CatIconName> = {
 
 .cat-callout--info {
   background: var(--ds-info-soft);
-  border-color: var(--ds-info-border);
 }
 .cat-callout--info .cat-callout__icon { color: var(--ds-info); }
 
 .cat-callout--ok {
   background: var(--ds-ok-soft);
-  border-color: var(--ds-ok-border);
 }
 .cat-callout--ok .cat-callout__icon { color: var(--ds-ok); }
 
 .cat-callout--warn {
   background: var(--ds-warn-soft);
-  border-color: var(--ds-warn-border);
 }
 .cat-callout--warn .cat-callout__icon { color: var(--ds-warn); }
 
 .cat-callout--err {
   background: var(--ds-err-soft);
-  border-color: var(--ds-err-border);
 }
 .cat-callout--err .cat-callout__icon { color: var(--ds-err); }
 
 .cat-callout--accent {
   background: var(--ds-accent-soft);
-  border-color: var(--ds-accent-border);
 }
 .cat-callout--accent .cat-callout__icon { color: var(--ds-accent); }
 </style>

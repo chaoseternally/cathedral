@@ -363,11 +363,9 @@ function onKeydown(e: KeyboardEvent) {
 }
 
 .cp-group {
-  padding: 6px 8px 3px;
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  padding: 8px 10px 3px;
+  font-size: var(--ds-text-xs);
+  font-weight: 500;
   color: var(--ds-text-dim);
 }
 
@@ -414,7 +412,11 @@ function onKeydown(e: KeyboardEvent) {
 }
 
 .cp-item-hint {
-  flex: none;
+  flex: 0 1 auto;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: var(--ds-text-xs);
   color: var(--ds-text-dim);
 }
@@ -434,11 +436,15 @@ function onKeydown(e: KeyboardEvent) {
   border-top: 1px solid var(--ds-border);
   background: var(--ds-bg-panel);
   color: var(--ds-text-dim);
-  font-size: 11px;
+  font-size: var(--ds-text-xs);
 }
 
 .cp-foot-tip {
   margin-left: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 @media (prefers-reduced-motion: reduce) {

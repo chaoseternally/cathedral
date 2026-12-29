@@ -72,24 +72,24 @@ const describedBy = computed(() => {
 }
 
 .cat-field__label {
-  font-size: var(--ds-text-sm);
+  font-size: var(--ds-text-xs);
   font-weight: 500;
-  color: var(--ds-text-muted);
+  color: var(--ds-text-dim);
 }
 
 .cat-textarea {
   width: 100%;
   padding: 9px 11px;
   border-radius: var(--ds-radius-md);
-  border: 1px solid var(--ds-border-strong);
-  background: var(--ds-bg);
+  border: 1px solid transparent;
+  background: var(--ds-bg-panel);
   color: var(--ds-text);
   font-family: var(--ds-font-sans);
   font-size: var(--ds-text-base);
   line-height: var(--ds-leading-normal);
-  resize: vertical;
+  resize: none;
   outline: none;
-  transition: border-color var(--ds-dur-fast) var(--ds-ease);
+  transition: border-color var(--ds-dur-fast) var(--ds-ease), background-color var(--ds-dur-fast) var(--ds-ease);
 }
 
 .cat-textarea.ds-mono {
@@ -102,11 +102,13 @@ const describedBy = computed(() => {
 }
 
 .cat-textarea:hover:not(:disabled) {
-  border-color: var(--ds-text-dim);
+  border-color: var(--ds-border-subtle);
+  background: var(--ds-bg-hover);
 }
 
 .cat-textarea:focus {
   border-color: var(--ds-border-focus);
+  background: var(--ds-bg);
 }
 
 .cat-textarea:focus-visible {

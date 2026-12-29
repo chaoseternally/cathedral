@@ -205,10 +205,11 @@ function openFile(event: MouseEvent) {
 }
 
 .exec-name {
-  flex: none;
-  max-width: 38%;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 45%;
   overflow: hidden;
-  font-size: 11.5px;
+  font-size: var(--ds-text-sm);
   font-weight: 500;
   color: var(--ds-text);
   text-overflow: ellipsis;
@@ -283,16 +284,15 @@ function openFile(event: MouseEvent) {
 
 .exec-body {
   padding: 7px 10px 9px;
-  background: var(--ds-bg-inset);
+  background: transparent;
   border-top: 1px solid var(--ds-border-subtle);
 }
 
 .exec-section-label {
   margin: 0 0 4px;
   color: var(--ds-text-dim);
-  font-size: 10px;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
+  font-size: var(--ds-text-xs);
+  font-weight: 500;
 }
 
 .exec-section-label + .exec-pre {
@@ -304,11 +304,11 @@ function openFile(event: MouseEvent) {
   max-height: 260px;
   overflow: auto;
   padding: 6px 8px;
-  border: 1px solid var(--ds-border-subtle);
-  border-radius: var(--ds-radius-xs);
-  background: var(--ds-bg-panel);
+  border: 0;
+  border-radius: var(--ds-radius-sm);
+  background: var(--ds-bg-inset);
   color: var(--ds-text-muted);
-  font-size: 11px;
+  font-size: var(--ds-text-xs);
   line-height: 1.45;
   white-space: pre-wrap;
   word-break: break-word;
@@ -316,7 +316,8 @@ function openFile(event: MouseEvent) {
 }
 
 .exec-pre--error {
-  border-color: var(--ds-err-border);
+  border: 1px solid var(--ds-err-border);
+  background: var(--ds-err-soft);
   color: var(--ds-text);
 }
 
@@ -347,11 +348,11 @@ function openFile(event: MouseEvent) {
 .exec-cmd {
   margin-bottom: 6px;
   padding: 4px 8px;
-  border-radius: var(--ds-radius-xs);
-  background: var(--ds-bg-panel);
-  border: 1px solid var(--ds-border-subtle);
+  border-radius: var(--ds-radius-sm);
+  background: var(--ds-bg-inset);
+  border: 0;
   color: var(--ds-text);
-  font-size: 11px;
+  font-size: var(--ds-text-xs);
   overflow-x: auto;
   white-space: pre-wrap;
   word-break: break-word;
@@ -369,10 +370,10 @@ function openFile(event: MouseEvent) {
 .exec-diff {
   max-height: 300px;
   overflow: auto;
-  border: 1px solid var(--ds-border-subtle);
-  border-radius: var(--ds-radius-xs);
-  background: var(--ds-bg-panel);
-  font-size: 11px;
+  border: 0;
+  border-radius: var(--ds-radius-sm);
+  background: var(--ds-bg-inset);
+  font-size: var(--ds-text-xs);
   line-height: 1.45;
 }
 
@@ -383,13 +384,13 @@ function openFile(event: MouseEvent) {
 }
 
 .exec-diff-line--add {
-  background: rgba(74, 222, 128, 0.12);
-  color: var(--ds-ok, #4ade80);
+  background: var(--ds-diff-add);
+  color: var(--ds-ok);
 }
 
 .exec-diff-line--del {
-  background: rgba(248, 113, 113, 0.12);
-  color: var(--ds-err, #f87171);
+  background: var(--ds-diff-del);
+  color: var(--ds-err);
 }
 
 .exec-diff-line--meta {

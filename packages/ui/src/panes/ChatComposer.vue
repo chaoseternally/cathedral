@@ -1742,67 +1742,73 @@ function compact() {
 .composer-queued {
   max-width: 72ch;
   margin: 0 auto 6px;
-  padding: 6px 10px;
-  border: 1px solid var(--accent-border, var(--border-strong));
+  padding: 7px 10px;
+  border: 0;
   border-radius: var(--ds-radius-md);
-  background: var(--bg-elev);
+  background: var(--ds-bg-panel);
   display: flex;
   flex-direction: column;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--ds-text-sm);
 }
 
 .composer-queued__row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 8px;
   min-width: 0;
 }
 
 .composer-queued__meta {
   flex-shrink: 0;
-  color: var(--text-muted);
-  font-size: 10.5px;
+  color: var(--ds-text-muted);
+  font-size: var(--ds-text-xs);
 }
 
 .composer-queued__badge {
-  font-size: 10.5px;
+  font-size: var(--ds-text-xs);
   padding: 1px 6px;
-  border-radius: 4px;
-  background: var(--accent-soft);
-  color: var(--accent);
+  border-radius: var(--ds-radius-pill);
+  background: var(--ds-accent-soft);
+  color: var(--ds-accent);
   flex-shrink: 0;
 }
 
 .composer-queued__text {
-  flex: 1 1 auto;
+  flex: 1 1 140px;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--text);
+  color: var(--ds-text);
 }
 
 .composer-queued__btn {
-  border: 1px solid var(--border-subtle);
-  background: var(--bg);
-  color: var(--text-muted);
-  border-radius: 5px;
+  border: 0;
+  background: transparent;
+  color: var(--ds-text-muted);
+  border-radius: var(--ds-radius-sm);
   padding: 2px 8px;
-  font-size: 11px;
+  font-size: var(--ds-text-xs);
   cursor: pointer;
   flex-shrink: 0;
+  transition: background-color var(--ds-dur-fast) var(--ds-ease), color var(--ds-dur-fast) var(--ds-ease);
 }
 
 .composer-queued__btn:hover {
-  color: var(--text);
-  border-color: var(--border-strong);
+  color: var(--ds-text);
+  background: var(--ds-bg-hover);
 }
 
 .composer-queued__btn--primary {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--text);
+  background: var(--ds-accent-soft);
+  color: var(--ds-accent);
+}
+
+.composer-queued__btn--primary:hover {
+  background: var(--ds-accent-soft);
+  color: var(--ds-text);
 }
 
 .composer-tool--settings {

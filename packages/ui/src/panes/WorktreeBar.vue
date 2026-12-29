@@ -231,7 +231,7 @@ async function submitDiscard(force: boolean) {
   color: var(--ds-text-muted);
 }
 .worktree-bar__error {
-  color: var(--ds-danger, var(--ds-text-muted));
+  color: var(--ds-err);
 }
 .worktree-bar__spacer {
   flex: 1;

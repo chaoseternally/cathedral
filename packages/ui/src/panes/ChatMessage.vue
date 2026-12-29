@@ -697,20 +697,20 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
 .msg-reply-error {
   margin: 8px 0;
   padding: 8px 12px;
-  border: 1px solid var(--err-border);
-  border-radius: var(--ds-radius-lg);
-  background: var(--diff-del);
-  color: var(--err);
-  font-size: 12px;
+  border: 0;
+  border-radius: var(--ds-radius-md);
+  background: var(--ds-err-soft);
+  color: var(--ds-err);
+  font-size: var(--ds-text-sm);
   line-height: 1.5;
 }
 
 .msg-ui-reply-snapshot {
   margin: 4px 0;
   padding: 10px 12px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--ds-radius-lg, 8px);
-  background: var(--surface, transparent);
+  border: 0;
+  border-radius: var(--ds-radius-md);
+  background: var(--ds-bg-panel);
 }
 
 .msg-ui-reply-title {

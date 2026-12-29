@@ -155,7 +155,7 @@ function onKeydown(event: KeyboardEvent, index: number) {
   gap: 2px;
   padding: 3px;
   border-radius: var(--ds-radius-md);
-  border: 1px solid var(--ds-border);
+  border: 1px solid transparent;
   background: var(--ds-bg-panel);
 }
 
@@ -167,7 +167,7 @@ function onKeydown(event: KeyboardEvent, index: number) {
 
 .cat-tabs--segmented .cat-tab.is-active {
   background: var(--ds-bg-elev);
-  border-color: var(--ds-border);
+  border-color: transparent;
   color: var(--ds-text);
 }
 
