@@ -291,7 +291,10 @@ async function saveRole(role: Role) {
       :placeholder="t('optionalRolePromptSpecifyingTheSubagent')"
       :aria-label="t('rolePrompt')"
     />
-    <div class="card-actions">
+    <div class="role-form-footer">
+      <CatButton variant="ghost" size="sm" @click="createFormOpen = false">
+        {{ t('cancel') }}
+      </CatButton>
       <CatButton
         variant="primary"
         size="sm"
@@ -300,9 +303,6 @@ async function saveRole(role: Role) {
       >
         <CatIcon name="plus" :size="14" />
         {{ t('createRole') }}
-      </CatButton>
-      <CatButton variant="ghost" size="sm" @click="createFormOpen = false">
-        {{ t('cancel') }}
       </CatButton>
     </div>
   </div>
@@ -481,6 +481,15 @@ async function saveRole(role: Role) {
   justify-content: space-between;
   gap: 8px;
   font-size: var(--ds-text-sm);
+}
+
+.role-form-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--ds-border-subtle);
 }
 
 .role-list {

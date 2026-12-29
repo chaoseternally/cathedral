@@ -26,6 +26,7 @@ const {
 } = workspace;
 
 const formOpen = ref(false);
+const advancedOpen = ref(false);
 
 watch(editingHookId, (id) => {
   if (id) formOpen.value = true;
@@ -97,15 +98,9 @@ function onCancel() {
       <span v-if="hookStatus" class="hook-form-status">{{ hookStatus }}</span>
     </div>
 
-    <div class="field-grid--3">
+    <div class="field-grid--2">
       <CatInput v-model="newHookName" size="sm" :label="t('hookName')" placeholder="block-env" />
       <CatSelect v-model="newHookEvent" size="sm" :label="t('event')" :options="eventOptions" />
-      <CatInput
-        v-model="newHookMatch"
-        size="sm"
-        :label="t('toolFilter')"
-        :placeholder="t('writeEditOrBlank')"
-      />
     </div>
 
     <CatInput
@@ -116,34 +111,59 @@ function onCancel() {
       :placeholder="t('shCExit0OrSh')"
     />
 
-    <div class="field-grid--3">
-      <CatInput
-        :model-value="newHookTimeout"
-        type="number"
-        size="sm"
-        mono
-        :suffix="t('ms')"
-        :label="t('timeout')"
-        :min="100"
-        :max="60000"
-        :step="100"
-        @update:model-value="(value) => (newHookTimeout = Number(value))"
-      />
-      <CatSelect v-model="newHookPolicy" size="sm" label="Fail policy" :options="policyOptions" />
-      <CatInput
-        :model-value="newHookPriority"
-        type="number"
-        size="sm"
-        mono
-        :label="t('priority')"
-        :min="-1000"
-        :max="1000"
-        :step="1"
-        @update:model-value="(value) => (newHookPriority = Number(value))"
-      />
+    <CatInput
+      v-model="newHookMatch"
+      size="sm"
+      :label="t('toolFilter')"
+      :placeholder="t('writeEditOrBlank')"
+    />
+
+    <div class="hook-advanced">
+      <button
+        type="button"
+        class="hook-advanced-toggle"
+        :aria-expanded="advancedOpen"
+        @click="advancedOpen = !advancedOpen"
+      >
+        <CatIcon :name="advancedOpen ? 'chevron-down' : 'chevron-right'" :size="12" />
+        <span>{{ t('timeout') }} / {{ t('priority') }}</span>
+        <span class="hook-advanced-summary mono">
+          {{ newHookTimeout }} {{ t('ms') }} · {{ newHookPolicy || t('default') }} · {{ newHookPriority }}
+        </span>
+      </button>
+
+      <div v-if="advancedOpen" class="field-grid--3 hook-advanced-fields">
+        <CatInput
+          :model-value="newHookTimeout"
+          type="number"
+          size="sm"
+          mono
+          :suffix="t('ms')"
+          :label="t('timeout')"
+          :min="100"
+          :max="60000"
+          :step="100"
+          @update:model-value="(value) => (newHookTimeout = Number(value))"
+        />
+        <CatSelect v-model="newHookPolicy" size="sm" label="Fail policy" :options="policyOptions" />
+        <CatInput
+          :model-value="newHookPriority"
+          type="number"
+          size="sm"
+          mono
+          :label="t('priority')"
+          :min="-1000"
+          :max="1000"
+          :step="1"
+          @update:model-value="(value) => (newHookPriority = Number(value))"
+        />
+      </div>
     </div>
 
-    <div class="card-actions">
+    <div class="hook-form-footer">
+      <CatButton variant="ghost" size="sm" @click="onCancel">
+        {{ t('cancel') }}
+      </CatButton>
       <CatButton
         variant="primary"
         size="sm"
@@ -152,9 +172,6 @@ function onCancel() {
       >
         <CatIcon :name="editingHookId ? 'check' : 'plus'" :size="14" />
         {{ editingHookId ? t('saveChanges') : t('createHook') }}
-      </CatButton>
-      <CatButton variant="ghost" size="sm" @click="onCancel">
-        {{ t('cancel') }}
       </CatButton>
     </div>
   </div>
@@ -258,8 +275,8 @@ function onCancel() {
 .hook-form-card {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 14px 16px;
+  gap: 14px;
+  padding: 16px 18px;
   border: 1px solid var(--ds-border);
   border-radius: var(--ds-radius-md);
   background: var(--ds-bg-panel);
@@ -271,6 +288,48 @@ function onCancel() {
   justify-content: space-between;
   gap: 8px;
   font-size: var(--ds-text-sm);
+}
+
+.hook-advanced {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hook-advanced-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--ds-text-muted);
+  font-size: var(--ds-text-xs);
+  cursor: pointer;
+  transition: color var(--ds-dur-fast) var(--ds-ease);
+}
+
+.hook-advanced-toggle:hover {
+  color: var(--ds-text);
+}
+
+.hook-advanced-summary {
+  color: var(--ds-text-dim);
+  margin-left: 4px;
+}
+
+.hook-advanced-fields {
+  padding-top: 4px;
+}
+
+.hook-form-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--ds-border-subtle);
 }
 
 .hook-form-status,
