@@ -1151,13 +1151,54 @@ function compact() {
 
     <WorktreeEnable :session-id="sessionId" />
 
-    <div
-      class="composer-box"
-      :class="{ 'drag-over': dropActive }"
-      @dragover="onDragOver"
-      @dragleave="onDragLeave"
-      @drop="onDrop"
-    >
+    <div class="composer-shell">
+      <div v-if="mentionVisible" class="composer-popover">
+        <ComposerResourceList
+          list-id="composer-mention"
+          :label="t('workspaceContext')"
+          :resources="mentionMatches"
+          :active-index="mentionIndex"
+          :current-workspace="projectRoot"
+          :empty-text="resourcesLoading && !mentionMatches.length ? t('loadingContext') : t('noResults')"
+          @hover="mentionIndex = $event"
+          @pick="chooseMention"
+        />
+      </div>
+
+      <div v-else-if="slashOpen" class="composer-popover">
+        <div
+          id="composer-slash"
+          class="composer-slash"
+          role="listbox"
+          :aria-label="t('skillsAndCommands')"
+        >
+          <button
+            v-for="(entry, index) in slashMatches"
+            :id="'composer-slash-' + index"
+            :key="entry.kind + ':' + entry.name"
+            type="button"
+            class="composer-slash-item"
+            :class="{ active: index === slashIndex }"
+            role="option"
+            :aria-selected="index === slashIndex"
+            @mouseenter="slashIndex = index"
+            @mousedown.prevent="chooseSlashEntry(entry)"
+          >
+            <CatIcon :name="entry.kind === 'skill' ? 'sparkles' : 'file-text'" :size="13" class="composer-res-icon" />
+            <span class="composer-slash-name mono">/{{ entry.name }}</span>
+            <span class="composer-slash-desc">{{ entry.description }}</span>
+            <span class="composer-slash-badge">{{ slashSourceBadge(entry) }}</span>
+          </button>
+        </div>
+      </div>
+
+      <div
+        class="composer-box"
+        :class="{ 'drag-over': dropActive }"
+        @dragover="onDragOver"
+        @dragleave="onDragLeave"
+        @drop="onDrop"
+      >
       <input
         ref="imageInput"
         class="composer-image-input"
@@ -1349,43 +1390,6 @@ function compact() {
           @click="refreshMention(); refreshSlash()"
           @select="refreshMention(); refreshSlash()"
         />
-      </div>
-
-      <ComposerResourceList
-        v-if="mentionVisible"
-        list-id="composer-mention"
-        :label="t('workspaceContext')"
-        :resources="mentionMatches"
-        :active-index="mentionIndex"
-        :empty-text="resourcesLoading && !mentionMatches.length ? t('loadingContext') : t('noResults')"
-        @hover="mentionIndex = $event"
-        @pick="chooseMention"
-      />
-
-      <div
-        v-if="slashOpen"
-        id="composer-slash"
-        class="composer-slash"
-        role="listbox"
-        :aria-label="t('skillsAndCommands')"
-      >
-        <button
-          v-for="(entry, index) in slashMatches"
-          :id="'composer-slash-' + index"
-          :key="entry.kind + ':' + entry.name"
-          type="button"
-          class="composer-slash-item"
-          :class="{ active: index === slashIndex }"
-          role="option"
-          :aria-selected="index === slashIndex"
-          @mouseenter="slashIndex = index"
-          @mousedown.prevent="chooseSlashEntry(entry)"
-        >
-          <CatIcon :name="entry.kind === 'skill' ? 'sparkles' : 'file-text'" :size="13" />
-          <span class="composer-slash-name mono">/{{ entry.name }}</span>
-          <span class="composer-slash-desc">{{ entry.description }}</span>
-          <span class="composer-slash-badge mono">{{ slashSourceBadge(entry) }}</span>
-        </button>
       </div>
 
       <Teleport to="body">
@@ -1661,6 +1665,7 @@ function compact() {
             </CatButton>
           </div>
         </div>
+      </div>
       </div>
     </div>
   </div>
