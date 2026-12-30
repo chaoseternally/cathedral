@@ -375,7 +375,7 @@ func (d *cathedralDaemon) startCronRun(c cronRecord, trigger string) (string, er
 		permissionMode: mode,
 		overrides:      exec.overrides,
 	}
-	ctx := context.WithValue(ctxBase, cronContextKey{}, runtime)
+	ctx := withCodexTurn(context.WithValue(ctxBase, cronContextKey{}, runtime))
 	d.cronRunMu.Lock()
 	d.ensureCronRunMapsLocked()
 	d.activeCronRuns[runID] = &activeCronRun{id: runID, cronID: c.ID, workspace: ws, ctx: ctx, cancel: cancel, runtime: runtime}

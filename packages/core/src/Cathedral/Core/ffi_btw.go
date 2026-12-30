@@ -34,7 +34,7 @@ func (d *cathedralDaemon) ensureBtwMapsLocked() {
 // announces `btw_started`.
 func (d *cathedralDaemon) beginBtw(sessionID, btwID, question string) {
 	ctx, cancel := context.WithCancel(context.Background())
-	turn := &btwTurn{id: btwID, ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	turn := &btwTurn{id: btwID, ctx: withCodexTurn(ctx), cancel: cancel, done: make(chan struct{})}
 	d.btwMu.Lock()
 	d.ensureBtwMapsLocked()
 	prev := d.btwTurns[sessionID]
@@ -160,7 +160,11 @@ func ffiLLMStepBtw(ctx context.Context, daemonVal, dataVal flickrt.Value) flickr
 		history = append(history, messageFromValue(item))
 	}
 	// Either the fiber or the btw run's own cancellation stops the step.
-	stepCtx, cancel := mergeCallContexts(ctx, d.btwContext(btwID))
+	runCtx := d.btwContext(btwID)
+	stepCtx, cancel := mergeCallContexts(ctx, runCtx)
+	if turn, ok := runCtx.Value(codexTurnKey{}).(*codexTurn); ok {
+		stepCtx = context.WithValue(stepCtx, codexTurnKey{}, turn)
+	}
 	defer cancel()
 	step := d.llmStep(
 		stepCtx, sessionID, btwID,

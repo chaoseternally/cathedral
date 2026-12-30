@@ -655,6 +655,12 @@ func (r *pluginAgentRun) runNative(ctx context.Context, d *cathedralDaemon, in p
 	for _, b := range in.Input.Context {
 		system += "\n" + b.Kind + "\n" + b.Text
 	}
+	ctx = withCodexTurn(ctx)
+	var routeID string
+	if in.Provider == "openai-codex" {
+		routeID = codexRoutingID("plugin-run", r.id)
+		ctx = context.WithValue(ctx, codexScopeKey{}, firstNonEmpty(scopeRT.ScopeID, routeID))
+	}
 	var history []messageRecord
 	for _, m := range in.Input.Messages {
 		rec := messageRecord{Author: m.Role, Content: m.Content}
@@ -715,7 +721,7 @@ func (r *pluginAgentRun) runNative(ctx context.Context, d *cathedralDaemon, in p
 		if d.fakeLLM || in.Provider == "fake" {
 			thought, content, err = d.streamFake(ctx, in.Model, in.Thinking, history, noop, r.delta)
 		} else {
-			thought, content, calls, err = d.nativeStep(ctx, "", in.Provider, in.Model, in.Thinking, d.steerQueues.correct(r.steerKey(), guard, stepSystem), history, stepTools, len(stepTools) > 0, func(u providerUsage) { usage = u }, noop, r.delta, noop)
+			thought, content, calls, err = d.nativeStep(ctx, routeID, in.Provider, in.Model, in.Thinking, d.steerQueues.correct(r.steerKey(), guard, stepSystem), history, stepTools, len(stepTools) > 0, func(u providerUsage) { usage = u }, noop, r.delta, noop)
 		}
 		if err != nil {
 			return "", errors.New("PROVIDER_ERROR")

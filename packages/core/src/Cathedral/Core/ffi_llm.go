@@ -55,6 +55,7 @@ func fakeModelInfo() modelInfo { return fakeModels()[0] }
 // ---- LlmProtocol Flick bridge seams (thin JSON conversions) ----
 
 type llmChatMsgWire struct {
+	CodexReasoning []codexReasoning `json:"codex_reasoning,omitempty"`
 	Role           string           `json:"role"`
 	Content        any              `json:"content"`
 	ToolCalls      []openAIToolCall `json:"tool_calls,omitempty"`
@@ -80,7 +81,7 @@ type llmResponsesRequestInput struct {
 	Provider     string           `json:"provider"`
 	Model        string           `json:"model"`
 	Thinking     string           `json:"thinking"`
-	SessionID    string           `json:"session_id"`
+	CacheKey     string           `json:"cache_key"`
 	IncludeTools bool             `json:"include_tools"`
 	Messages     []llmChatMsgWire `json:"messages"`
 	Tools        []map[string]any `json:"tools"`
@@ -765,13 +766,128 @@ func codexRoutingID(kind, session string) string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:16])
 }
 
-func setCodexRouting(headers http.Header, provider, session string) {
+func setCodexRouting(headers http.Header, provider, session, affinity string) {
 	if provider != "openai-codex" || session == "" {
 		return
 	}
-	headers.Set("session-id", session)
+	// Only session-id follows the parent; thread and window belong to the child.
+	headers.Set("session-id", affinity)
 	headers.Set("thread-id", codexRoutingID("thread", session))
 	headers.Set("x-codex-window-id", codexRoutingID("window", session))
+}
+
+// Each tool loop owns its opaque state. Never persist it in messages or
+// share it with a fork, even when both use the same prompt cache route.
+type codexTurnKey struct{}
+type codexScopeKey struct{}
+type codexTurn struct {
+	endpoint, model, session string
+	header                   string
+	items                    map[string][]codexReasoning
+	bytes                    int
+}
+
+type codexReasoning struct {
+	Type      string            `json:"type"`
+	ID        string            `json:"id,omitempty"`
+	Encrypted string            `json:"encrypted_content"`
+	Summary   []json.RawMessage `json:"summary"`
+}
+
+func withCodexTurn(ctx context.Context) context.Context {
+	return context.WithValue(ctx, codexTurnKey{}, &codexTurn{})
+}
+
+func codexTurnFor(ctx context.Context, endpoint, model, session string) *codexTurn {
+	t, _ := ctx.Value(codexTurnKey{}).(*codexTurn)
+	if t != nil && (t.items == nil || t.endpoint != endpoint || t.model != model || t.session != session) {
+		*t = codexTurn{endpoint: endpoint, model: model, session: session, items: make(map[string][]codexReasoning)}
+	}
+	return t
+}
+
+// Only replay opaque items alongside the corresponding tool calls. History
+// truncation can remove a call, in which case its reasoning is omitted too.
+func (t *codexTurn) attach(messages []llmChatMsgWire) {
+	for i, m := range messages {
+		if m.Role == "assistant" && len(m.ToolCalls) > 0 {
+			for _, call := range m.ToolCalls {
+				messages[i].CodexReasoning = append(messages[i].CodexReasoning, t.items[call.ID]...)
+			}
+		}
+	}
+}
+
+func (t *codexTurn) remember(header string, items []codexReasoning, calls []openAIToolCall) {
+	if t.header == "" && len(header) <= 8192 {
+		t.header = header
+	}
+	if len(items) == 0 || len(calls) == 0 || calls[0].ID == "" {
+		return
+	}
+	raw, err := json.Marshal(items)
+	if err == nil && t.bytes+len(raw) <= 8<<20 {
+		t.items[calls[0].ID] = items
+		t.bytes += len(raw)
+	}
+}
+
+func collectCodexReasoning(line string, items []codexReasoning) []codexReasoning {
+	if !strings.HasPrefix(line, "data:") || !strings.Contains(line, "encrypted_content") {
+		return items
+	}
+	var event struct {
+		Type     string         `json:"type"`
+		Item     codexReasoning `json:"item"`
+		Response struct {
+			Output []codexReasoning `json:"output"`
+		} `json:"response"`
+	}
+	if json.Unmarshal([]byte(line[5:]), &event) != nil {
+		return items
+	}
+	var output []codexReasoning
+	switch event.Type {
+	case "response.output_item.done":
+		output = []codexReasoning{event.Item}
+	case "response.completed":
+		if len(items) > 0 {
+			return items
+		}
+		output = event.Response.Output
+	}
+	for _, item := range output {
+		if item.Type == "reasoning" && item.Encrypted != "" {
+			if item.Summary == nil {
+				item.Summary = []json.RawMessage{}
+			}
+			items = append(items, item)
+		}
+	}
+	return items
+}
+
+// Keep identity headers independent from cache routing. A project route
+// includes worktree forks without sending local paths to the provider.
+func codexCacheKey(mode, baseURL, model, session, project string) string {
+	switch mode {
+	case "session":
+		return session
+	case "project":
+		if project != "" {
+			return codexRoutingID("project", project)
+		}
+	case "none":
+		return ""
+	default:
+		// Only direct OpenAI Responses uses the model-specific no-key policy.
+		// Codex backend and custom gateways default to session affinity.
+		if strings.TrimRight(baseURL, "/") == codexResource && (model == "gpt-6" || strings.HasPrefix(model, "gpt-6-") || model == "gpt-5.6" || strings.HasPrefix(model, "gpt-5.6-")) {
+			return ""
+		}
+		return session
+	}
+	return ""
 }
 
 // streamOpenAIResponsesStepWith speaks the OpenAI Responses API (/responses)
@@ -806,10 +922,30 @@ func (d *cathedralDaemon) streamOpenAIResponsesStepWith(
 		Provider:     provider,
 		Model:        model,
 		Thinking:     thinking,
-		SessionID:    sessionID,
+		CacheKey:     sessionID,
 		IncludeTools: includeTools,
 		Messages:     chatMessagesWire(msgs),
 		Tools:        toolPayload,
+	}
+	var turn *codexTurn
+	route := sessionID
+	if provider == "openai-codex" {
+		mode := os.Getenv("CATHEDRAL_CODEX_CACHE_MODE")
+		project, _ := ctx.Value(codexScopeKey{}).(string)
+		if child := subagentRuntimeOf(ctx); child != nil {
+			route = firstNonEmpty(child.parentSession, sessionID)
+			if child.pluginScope != nil {
+				project = child.pluginScope.ScopeID
+			}
+		}
+		if mode == "project" && project == "" && route != "" {
+			project = d.projectRootForSession(route)
+		}
+		request.CacheKey = codexCacheKey(mode, spec.BaseURL, model, route, project)
+		turn = codexTurnFor(ctx, spec.BaseURL, model, sessionID)
+		if turn != nil {
+			turn.attach(request.Messages)
+		}
 	}
 	encoded, _ := json.Marshal(request)
 	body := F_Cathedral_Core_LlmProtocol__build_responses_request_json(flickBridgeFiber(), string(encoded))
@@ -820,7 +956,10 @@ func (d *cathedralDaemon) streamOpenAIResponsesStepWith(
 	}
 	req.Header.Set("Content-Type", "application/json")
 	spec.applyHeaders(req)
-	setCodexRouting(req.Header, provider, sessionID)
+	setCodexRouting(req.Header, provider, sessionID, route)
+	if turn != nil && turn.header != "" {
+		req.Header.Set("X-Codex-Turn-State", turn.header)
+	}
 	req.Header.Set("User-Agent", "cathedral/0.2.0")
 	if provider == "opencode-go" {
 		sid := firstNonEmpty(sessionID, newID("ses"))
@@ -842,8 +981,13 @@ func (d *cathedralDaemon) streamOpenAIResponsesStepWith(
 	stateJSON := ""
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
+	var opaque []codexReasoning
 	for scanner.Scan() {
-		resultRaw := F_Cathedral_Core_LlmProtocol__fold_responses_sse(flickBridgeFiber(), stateJSON, scanner.Text())
+		line := scanner.Text()
+		if turn != nil {
+			opaque = collectCodexReasoning(line, opaque)
+		}
+		resultRaw := F_Cathedral_Core_LlmProtocol__fold_responses_sse(flickBridgeFiber(), stateJSON, line)
 		var res llmStreamFold
 		if json.Unmarshal([]byte(resultRaw), &res) != nil {
 			continue
@@ -858,6 +1002,9 @@ func (d *cathedralDaemon) streamOpenAIResponsesStepWith(
 	toolCalls, err := finalizeLlmStreamFlick(stateJSON)
 	if err != nil {
 		return stepThought.String(), stepContent.String(), nil, err
+	}
+	if turn != nil {
+		turn.remember(resp.Header.Get("X-Codex-Turn-State"), opaque, toolCalls)
 	}
 	return stepThought.String(), stepContent.String(), toolCalls, nil
 }
@@ -1202,6 +1349,7 @@ func (d *cathedralDaemon) buildOpenAIMessages(systemPrompt string, history []mes
 func (d *cathedralDaemon) streamOpenAICompat(ctx context.Context, sessionID string, spec *pluginLLMProviderSpec, model, thinking, systemPrompt string, history []messageRecord, onUsage func(providerUsage), onThinking func(string), onDelta func(string)) (string, string, []toolCallLog, error) {
 	msgs := d.buildOpenAIMessages(systemPrompt, history)
 
+	ctx = withCodexTurn(ctx)
 	var fullThought strings.Builder
 	var fullContent strings.Builder
 	var toolLogs []toolCallLog

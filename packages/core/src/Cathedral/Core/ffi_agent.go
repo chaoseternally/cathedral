@@ -889,6 +889,7 @@ func ffiLLMStep(ctx context.Context, daemonVal, dataVal flickrt.Value) flickrt.V
 	if turn := d.activeTurns[sessionID]; turn != nil && turn.id == messageID && turn.ctx != nil {
 		var cancel context.CancelFunc
 		stepCtx, cancel = mergeCallContexts(stepCtx, turn.ctx)
+		stepCtx = context.WithValue(stepCtx, codexTurnKey{}, &turn.codex)
 		defer cancel()
 	}
 	d.turnsMu.Unlock()

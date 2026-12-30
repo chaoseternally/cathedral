@@ -99,7 +99,7 @@ func (d *cathedralDaemon) launchSubagentWithScope(task subagentTaskRecord, scope
 		cp.ManifestCaps = append([]string(nil), scopeRT.ManifestCaps...)
 		childScope = &cp
 	}
-	ctxRun = context.WithValue(ctxRun, subagentContextKey{}, &subagentRuntime{taskID: task.ID, overrides: overrides, pluginScope: childScope})
+	ctxRun = context.WithValue(ctxRun, subagentContextKey{}, &subagentRuntime{taskID: task.ID, parentSession: task.SessionID, overrides: overrides, pluginScope: childScope})
 
 	d.subagentMu.Lock()
 	queued := d.subagentActive >= d.subagentLimit

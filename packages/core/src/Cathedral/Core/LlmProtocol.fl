@@ -952,7 +952,9 @@ let responses_assistant_items fields =
     | _ -> []
   let calls =
     responses_assistant_calls (Option.with_default "[]" (JsonObject.raw_field "tool_calls" fields))
-  List.append text_items calls
+  let encrypted_items =
+    decode_json_list (Option.with_default "[]" (JsonObject.raw_field "codex_reasoning" fields))
+  List.append encrypted_items (List.append text_items calls)
 
 responses_tool_items : List (String, String) -> List String
 let responses_tool_items fields =
@@ -1000,13 +1002,13 @@ let build_openai_responses_input msgs_json =
   loop msgs [] []
 
 /// Builds the OpenAI Responses API request body. Input JSON:
-/// `{provider, model, thinking, session_id, include_tools, messages, tools}`.
+/// `{provider, model, thinking, cache_key, include_tools, messages, tools}`.
 build_responses_request_json : String -> String
 let build_responses_request_json input_json =
   let fields = JsonObject.fields input_json
   let model = field_string "model" fields
   let thinking = field_string "thinking" fields
-  let session_id = field_string "session_id" fields
+  let cache_key = field_string "cache_key" fields
   let include_tools = field_bool "include_tools" fields
   let msgs_json = Option.with_default "[]" (JsonObject.raw_field "messages" fields)
   let (instructions, input) = build_openai_responses_input msgs_json
@@ -1017,7 +1019,10 @@ let build_responses_request_json input_json =
   ]
   let pairs =
     if field_string "provider" fields == "openai-codex" then
-      List.append pairs [("store", "false")]
+      List.append pairs [
+        ("store", "false"),
+        ("include", "[\"reasoning.encrypted_content\"]"),
+      ]
     else
       pairs
   let pairs =
@@ -1047,8 +1052,8 @@ let build_responses_request_json input_json =
     else
       pairs
   let pairs =
-    if session_id != "" then
-      List.append pairs [("prompt_cache_key", JsonObject.quote session_id)]
+    if cache_key != "" then
+      List.append pairs [("prompt_cache_key", JsonObject.quote cache_key)]
     else
       pairs
   JsonObject.object_of_pairs pairs

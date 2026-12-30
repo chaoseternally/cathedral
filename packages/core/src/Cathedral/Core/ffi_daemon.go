@@ -27,6 +27,7 @@ import (
 // ============================================================================
 
 type activeTurn struct {
+	codex   codexTurn
 	mcpLoop mcpLoopGuard
 	id      string
 	ctx     context.Context
@@ -85,9 +86,10 @@ const (
 type subagentContextKey struct{}
 
 type subagentRuntime struct {
-	taskID      string
-	overrides   map[string]string
-	pluginScope *pluginScopeRuntime
+	parentSession string
+	taskID        string
+	overrides     map[string]string
+	pluginScope   *pluginScopeRuntime
 }
 
 // queuedSubagent is one admitted-but-not-started run. The context is created
