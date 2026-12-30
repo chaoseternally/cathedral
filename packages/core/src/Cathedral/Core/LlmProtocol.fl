@@ -1715,7 +1715,7 @@ collect_tool_group :
   (List String, List String, List String)
 let rec collect_tool_group group logged calls kept =
   match group with
-  | [] -> (calls, List.reverse kept, logged)
+  | [] -> (calls, kept, logged)
   | [raw, ...rest] ->
     let fields = JsonObject.fields raw
     let call_id = field_string "call_id" fields

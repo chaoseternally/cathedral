@@ -56,4 +56,17 @@ suite "LlmProtocol" {
     expect (String.contains "\"thinking\":{\"type\":\"enabled\"}" direct) |> to.be_true
     expect (String.contains "\"reasoning_effort\":\"low\"" direct) |> to.be_true
   }
+
+  test "preserves tool result order matching tool_calls in a batch" {
+    let input =
+      "{\"system_prompt\":\"\",\"history\":[{\"id\":\"step_1\",\"author\":\"assistant\",\"content\":\"\",\"tool_calls\":[{\"call_id\":\"call_a\",\"tool\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a.txt\\\"}\",\"output\":\"A\"},{\"call_id\":\"call_b\",\"tool\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"b.txt\\\"}\",\"output\":\"B\"}]}]}"
+    let out = Llm.build_openai_messages_json input
+    expect
+      (
+        String.contains
+          "{\"role\":\"tool\",\"tool_call_id\":\"call_a\",\"name\":\"read\",\"content\":\"A\"},{\"role\":\"tool\",\"tool_call_id\":\"call_b\",\"name\":\"read\",\"content\":\"B\"}"
+          out
+      )
+      |> to.be_true
+  }
 }
