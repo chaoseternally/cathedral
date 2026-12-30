@@ -402,7 +402,7 @@ func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, p
 			if resolved {
 				toolPayload = openAIToolsFromSpecs(ctx, tools)
 			} else {
-				toolPayload = builtInOpenAIToolsFor(ctx)
+				toolPayload = builtInOpenAIToolsForPolicy(ctx, d.activePolicyProfile())
 				if !d.skillsPluginEnabled() {
 					toolPayload = withoutUseSkillTool(toolPayload)
 				}

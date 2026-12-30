@@ -9,6 +9,7 @@ module Cathedral.Core.AgentRun exposing (
   TurnOutcome(..),
   TurnRun,
   available_tools,
+  tool_visible_under,
   run,
   run_calls,
   run_one,
@@ -828,13 +829,24 @@ let run input =
         ({ transcript = input.history; acc = initial; all_tools = tools; unlocked_tools = [] })
   })
 
-/// Resolved built-in + plugin tools for a session's project, sorted by name.
+/// Whether a tool's effect can ever run under `profile`: denied tools are
+/// omitted from the model payload because policy plugins can only tighten
+/// the built-in baseline, never lift a `deny`.
+tool_visible_under : Contract.PolicyProfile -> Contract.PluginToolDef -> Bool
+let tool_visible_under profile def =
+  Policy.decide_tool_with profile ({ effect = def.effect; override = None; is_subagent = false })
+    != Policy.Denied
+
+/// Resolved built-in + plugin tools for a session's project, sorted by name,
+/// excluding tools whose effect is denied by the active policy profile.
 available_tools :
   Ffi.Daemon ->
   String ->{IO, Host.Environment, Path.Path, Db.Db, FileSystem.FileSystem, Async}
   List Contract.PluginToolDef
 let available_tools daemon session_id =
+  let profile = SettingsStore.policy_profile ()
   PluginTools.list daemon (PluginRuntime.session_project daemon session_id)
+  |> List.filter (tool_visible_under profile)
 
 thinking_for : Ffi.SessionData -> Ffi.ModelInfo -> String
 let thinking_for session info =

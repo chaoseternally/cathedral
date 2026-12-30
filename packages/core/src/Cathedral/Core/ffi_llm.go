@@ -479,6 +479,77 @@ func withoutCoreTools(tools []map[string]any) []map[string]any {
 	return callLlmFilterOpenAIToolsFlick(tools, nil, []string{"core"}, "")
 }
 
+func policyRuleForEffect(pol policyProfile, effect string) string {
+	switch effect {
+	case "fs_read":
+		return pol.FsRead
+	case "fs_write":
+		return pol.FsWrite
+	case "shell":
+		return pol.Shell
+	case "net":
+		return pol.Net
+	case "mcp":
+		return pol.Mcp
+	case "subagent":
+		return pol.Subagent
+	default:
+		return "deny"
+	}
+}
+
+func builtInOpenAIToolsForPolicy(ctx context.Context, pol policyProfile) []map[string]any {
+	tools := builtInOpenAITools()
+	runtime := subagentRuntimeOf(ctx)
+	isSubagent := runtime != nil
+	cronRuntime := cronRuntimeOf(ctx)
+	readOnlyCron := cronRuntime != nil && cronRuntime.permissionMode != "workspace_auto"
+	dropped := []string{}
+	for _, tool := range tools {
+		fn, _ := tool["function"].(map[string]any)
+		name, _ := fn["name"].(string)
+		if isSubagent && strings.HasPrefix(name, "subagent_") {
+			dropped = append(dropped, name)
+			continue
+		}
+		effect, _ := toolEffectAndDetail(name, map[string]string{})
+		if effect == "" {
+			continue
+		}
+		rule := policyRuleForEffect(pol, effect)
+		if isSubagent {
+			if level, ok := runtime.overrides[effect]; ok {
+				rule = level
+			}
+			// Subagents have no interactive approver, so ask becomes deny.
+			if rule != "allow" {
+				dropped = append(dropped, name)
+			}
+			continue
+		}
+		if cronRuntime != nil {
+			if readOnlyCron && !isReadOnlyTool(name) {
+				dropped = append(dropped, name)
+				continue
+			}
+			if level, ok := cronRuntime.overrides[effect]; ok {
+				rule = level
+			}
+			if rule == "deny" {
+				dropped = append(dropped, name)
+			}
+			continue
+		}
+		if rule == "deny" {
+			dropped = append(dropped, name)
+		}
+	}
+	if len(dropped) == 0 {
+		return tools
+	}
+	return callLlmFilterOpenAIToolsFlick(tools, dropped, nil, "")
+}
+
 func builtInOpenAIToolsFor(ctx context.Context) []map[string]any {
 	tools := builtInOpenAITools()
 	runtime := subagentRuntimeOf(ctx)
@@ -563,7 +634,7 @@ func (d *cathedralDaemon) streamOpenAICompatStep(
 ) (string, string, []openAIToolCall, error) {
 	toolPayload := []map[string]any(nil)
 	if includeTools {
-		toolPayload = builtInOpenAIToolsFor(ctx)
+		toolPayload = builtInOpenAIToolsForPolicy(ctx, d.activePolicyProfile())
 		if !d.skillsPluginEnabled() {
 			toolPayload = withoutUseSkillTool(toolPayload)
 		}
