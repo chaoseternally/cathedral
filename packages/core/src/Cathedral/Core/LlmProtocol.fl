@@ -228,6 +228,20 @@ let thinking_supports_off_query input_json =
   let fields = JsonObject.fields input_json
   thinking_supports_off (field_string "provider" fields) (field_string "model" fields)
 
+deepseek_thinking_body : String -> String -> Bool -> String
+let deepseek_thinking_body provider level off =
+  if off then
+    "{\"thinking\":{\"type\":\"disabled\"}}"
+  else if String.to_lower (String.trim provider) == "deepseek" then
+    JsonObject.object_of_pairs [
+      ("thinking", "{\"type\":\"enabled\"}"),
+      ("reasoning_effort", JsonObject.quote level),
+    ]
+  else
+    JsonObject.object_of_pairs [
+      ("reasoning_effort", JsonObject.quote level),
+    ]
+
 /// Provider-specific thinking fields as a JSON object (empty object when the
 /// dialect cannot encode the level). Input JSON: `{provider, model, level}`.
 thinking_body_json : String -> String
@@ -241,14 +255,7 @@ let thinking_body_json input_json =
   else
     let off = level == "off"
     match thinking_dialect provider model with
-    | "deepseek" ->
-      if off then
-        "{\"thinking\":{\"type\":\"disabled\"}}"
-      else
-        JsonObject.object_of_pairs [
-          ("thinking", "{\"type\":\"enabled\"}"),
-          ("reasoning_effort", JsonObject.quote level),
-        ]
+    | "deepseek" -> deepseek_thinking_body provider level off
     | "qwen" -> "{\"enable_thinking\":" ++ (if off then "false" else "true") ++ "}"
     | "openrouter" ->
       if off then

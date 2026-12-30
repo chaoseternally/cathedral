@@ -38,4 +38,22 @@ suite "LlmProtocol" {
     expect (String.contains "\"tool_call_id\":\"c2\"" body) |> to.be_true
     expect (String.contains "\"name\":\"read\"" body) |> to.be_true
   }
+
+  test "sends only reasoning_effort for deepseek models on opencode-go" {
+    let low =
+      Llm.thinking_body_json
+        "{\"provider\":\"opencode-go\",\"model\":\"deepseek-v4.1-flash\",\"level\":\"low\"}"
+    expect low |> to.equal "{\"reasoning_effort\":\"low\"}"
+
+    let off =
+      Llm.thinking_body_json
+        "{\"provider\":\"opencode-go\",\"model\":\"deepseek-v4.1-flash\",\"level\":\"off\"}"
+    expect off |> to.equal "{\"thinking\":{\"type\":\"disabled\"}}"
+
+    let direct =
+      Llm.thinking_body_json
+        "{\"provider\":\"deepseek\",\"model\":\"deepseek-chat\",\"level\":\"low\"}"
+    expect (String.contains "\"thinking\":{\"type\":\"enabled\"}" direct) |> to.be_true
+    expect (String.contains "\"reasoning_effort\":\"low\"" direct) |> to.be_true
+  }
 }
