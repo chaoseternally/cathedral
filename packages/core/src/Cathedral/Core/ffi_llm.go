@@ -1047,6 +1047,11 @@ func (d *cathedralDaemon) streamOpenAIResponsesStepWith(
 		if errMsg := applyLlmStreamFold(resultRaw, &stateJSON, onUsage, onThinking, onDelta, onToolArgs, &stepThought, &stepContent); errMsg != "" {
 			return stepThought.String(), stepContent.String(), nil, fmt.Errorf("provider error: %s", errMsg)
 		}
+		// The provider can keep HTTP open after the terminal SSE event.
+		// Apply final usage first, then finalize any tool calls below.
+		if res.Done {
+			break
+		}
 	}
 	if err := scanner.Err(); err != nil {
 		return stepThought.String(), stepContent.String(), nil, err

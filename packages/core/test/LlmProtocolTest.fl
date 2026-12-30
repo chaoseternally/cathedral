@@ -9,6 +9,16 @@ let extract_state fold_json =
   Option.with_default "" (JsonObject.raw_field "state" (JsonObject.fields fold_json))
 
 suite "LlmProtocol" {
+  test "Responses stops at the step boundary, not the end of one tool item" {
+    let item = Llm.fold_responses_sse "" "data: {\"type\":\"response.output_item.done\"}"
+    let final = Llm.fold_responses_sse "" "data: {\"type\":\"response.completed\"}"
+    let incomplete = Llm.fold_responses_sse "" "data: {\"type\":\"response.incomplete\"}"
+    expect (String.contains "\"done\":false" item) |> to.be_true
+    expect (String.contains "\"done\":true" final) |> to.be_true
+    expect (String.contains "\"done\":true" incomplete) |> to.be_true
+    expect (String.contains "\"done\":true" (Llm.fold_responses_sse "" "data: [DONE]")) |> to.be_true
+  }
+
   test "folds thinking and tool calls across SSE chunks" {
     let l1 = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"thinking...\"}}]}"
     let l2 =

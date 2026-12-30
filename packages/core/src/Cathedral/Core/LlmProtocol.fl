@@ -1395,29 +1395,30 @@ let fold_responses_token_event state fields =
   else
     None
 
-fold_responses_event :
-  StreamState -> String -> (StreamState, List StreamDelta, Option StreamUsage, String)
+fold_responses_event : StreamState -> String -> String
 let fold_responses_event state data =
   let fields = JsonObject.fields data
   match fold_responses_token_event state fields with
-  | Some (next_state, deltas) -> (next_state, deltas, None, "")
+  | Some (next_state, deltas) -> encode_ok next_state deltas None false
   | None ->
     match field_string "type" fields with
     | "response.output_item.added" ->
       let (next_state, deltas) = apply_responses_added state fields
-      (next_state, deltas, None, "")
+      encode_ok next_state deltas None false
     | "response.function_call_arguments.delta" ->
       let (next_state, deltas) = apply_responses_args_delta state fields
-      (next_state, deltas, None, "")
+      encode_ok next_state deltas None false
     | "response.function_call_arguments.done" ->
       let (next_state, deltas) = apply_responses_args_done state fields
-      (next_state, deltas, None, "")
+      encode_ok next_state deltas None false
     | "response.output_item.done" ->
       let (next_state, deltas) = apply_responses_item_done state fields
-      (next_state, deltas, None, "")
-    | "response.completed" | "response.incomplete" -> (state, [], responses_usage_from fields, "")
-    | "response.failed" | "error" -> (state, [], None, response_error_message fields data)
-    | _ -> (state, [], None, "")
+      encode_ok next_state deltas None false
+    | "response.completed" | "response.incomplete" ->
+      encode_ok state [] (responses_usage_from fields) true
+    | "response.failed" | "error" ->
+      encode_failed state [] None (response_error_message fields data)
+    | _ -> encode_ok state [] None false
 
 /// Folds one raw SSE line into Responses API stream state.
 fold_responses_sse : String -> String -> String
@@ -1428,11 +1429,7 @@ let fold_responses_sse state_json line =
     encode_ok state [] None false
   else
     let data = String.trim (String.slice 5 (String.length trimmed) trimmed)
-    if data == "" || data == "[DONE]" then
-      encode_ok state [] None false
-    else
-      let (next_state, deltas, usage, error_message) = fold_responses_event state data
-      encode_failed next_state deltas usage error_message
+    if data == "[DONE]" then encode_ok state [] None true else fold_responses_event state data
 
 /// Finalizes a stream state: sorted non-empty tool calls plus accumulated text.
 finalize_stream_state_json : String -> String
