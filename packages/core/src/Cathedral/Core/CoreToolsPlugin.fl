@@ -117,19 +117,19 @@ let tools_list_json =
       plugin_id = "cathedral-core-tools"
       name = "glob"
       description =
-        "Find workspace files matching a glob pattern (e.g. '**/*.fl' or 'packages/ui/**/*')."
+        "Find workspace files matching one or more semicolon-separated glob patterns (e.g. '**/*.fl' or 'packages/core/**/*.fl;packages/ui/**/*.ts'). Optional path narrows the search to one or more semicolon-separated directories."
       effect = Contract.FsRead
       parameters_json =
-        "{\"properties\":{\"pattern\":{\"description\":\"Glob pattern relative to workspace root.\",\"type\":\"string\"}},\"required\":[\"pattern\"],\"type\":\"object\"}"
+        "{\"properties\":{\"path\":{\"description\":\"Optional directory or semicolon-separated directories relative to workspace root (e.g. 'packages/core;packages/ui').\",\"type\":\"string\"},\"pattern\":{\"description\":\"Glob pattern or semicolon-separated glob patterns relative to the search root.\",\"type\":\"string\"}},\"required\":[\"pattern\"],\"type\":\"object\"}"
     },
     {
       plugin_id = "cathedral-core-tools"
       name = "grep"
       description =
-        "Search workspace text files for a literal substring or regular expression. Optional glob/path filters narrow the search; binary files are skipped and text files of any size are scanned."
+        "Search workspace text files for a literal substring or regular expression. Optional glob/path filters narrow the search (multiple paths or globs can be separated by ';'); binary files are skipped and text files of any size are scanned."
       effect = Contract.FsRead
       parameters_json =
-        "{\"properties\":{\"glob\":{\"description\":\"Only search files matching this workspace-relative glob (default '**/*', e.g. 'packages/ui/**/*.ts').\",\"type\":\"string\"},\"ignore_case\":{\"description\":\"Case-insensitive matching (default false).\",\"type\":\"boolean\"},\"max_results\":{\"description\":\"Maximum number of matching lines to return (default 200, max 2000).\",\"type\":\"integer\"},\"path\":{\"description\":\"Restrict the search to this file or directory (workspace-relative).\",\"type\":\"string\"},\"query\":{\"description\":\"Substring (or regex, when regex=true) to search for.\",\"type\":\"string\"},\"regex\":{\"description\":\"Treat query as a Go regular expression (default false).\",\"type\":\"boolean\"}},\"required\":[\"query\"],\"type\":\"object\"}"
+        "{\"properties\":{\"glob\":{\"description\":\"Only search files matching this workspace-relative glob or semicolon-separated globs (default '**/*', e.g. 'packages/core/**/*.fl;packages/ui/**/*.ts').\",\"type\":\"string\"},\"ignore_case\":{\"description\":\"Case-insensitive matching (default false).\",\"type\":\"boolean\"},\"max_results\":{\"description\":\"Maximum number of matching lines to return (default 200, max 2000).\",\"type\":\"integer\"},\"path\":{\"description\":\"Restrict the search to this file/directory or semicolon-separated workspace-relative paths (e.g. 'packages/core/src;packages/ui/src').\",\"type\":\"string\"},\"query\":{\"description\":\"Substring (or regex, when regex=true) to search for.\",\"type\":\"string\"},\"regex\":{\"description\":\"Treat query as a Go regular expression (default false).\",\"type\":\"boolean\"}},\"required\":[\"query\"],\"type\":\"object\"}"
     },
     {
       plugin_id = "cathedral-core-tools"

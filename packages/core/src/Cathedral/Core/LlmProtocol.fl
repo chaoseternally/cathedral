@@ -1532,6 +1532,18 @@ let rec decode_utf8_truncated bytes =
     | Some shorter -> decode_utf8_truncated shorter
     | None -> ""
 
+decode_utf8_tail : Bytes.Bytes -> String
+let rec decode_utf8_tail bytes =
+  match Bytes.decode_utf8 bytes with
+  | Some text -> text
+  | None ->
+    if Bytes.length bytes <= 1 then
+      ""
+    else
+      match Bytes.slice 1 (Bytes.length bytes) bytes with
+      | Some shorter -> decode_utf8_tail shorter
+      | None -> ""
+
 /// Mirrors Go's `truncateForModel`: byte cap at a rune boundary plus marker.
 truncate_model_text : String -> Int -> String
 let truncate_model_text text limit =
@@ -1539,20 +1551,81 @@ let truncate_model_text text limit =
   if Bytes.length encoded <= limit then
     text
   else
-    let bytes = Bytes.to_list encoded
-    let rec find cut =
-      if cut <= 0 then
-        0
-      else
-        match List.get cut bytes with
-        | Some byte -> if byte < 128 || byte >= 192 then cut else find (cut - 1)
-        | None -> cut
-    let cut = find limit
-    match Bytes.from_list (List.take cut bytes) with
-    | Ok sliced ->
-      let head = Option.with_default "" (Bytes.decode_utf8 sliced)
+    match Bytes.slice 0 limit encoded with
+    | Some sliced ->
+      let head = decode_utf8_truncated sliced
       "\{head}\n...[truncated]"
-    | Err _ -> text
+    | None -> text
+
+/// Keeps the head and tail of long command output so both early context and
+/// trailing build/test errors remain visible.
+truncate_head_tail : String -> Int -> Int -> String
+let truncate_head_tail text head_limit tail_limit =
+  let encoded = Bytes.encode_utf8 text
+  let total = Bytes.length encoded
+  if total <= head_limit + tail_limit then
+    text
+  else
+    let head =
+      match Bytes.slice 0 head_limit encoded with
+      | Some sliced -> decode_utf8_truncated sliced
+      | None -> ""
+    let tail_start = total - tail_limit
+    let tail =
+      match Bytes.slice tail_start total encoded with
+      | Some sliced -> decode_utf8_tail sliced
+      | None -> ""
+    let omitted = total - head_limit - tail_limit
+    "\{head}\n...[truncated \{omitted} bytes]...\n\{tail}"
+
+split_read_trailer : String -> (String, String)
+let split_read_trailer text =
+  let lines = String.split "\n" text
+  match List.last lines with
+  | Some last ->
+    if String.starts_with "[showing lines " last then
+      (String.join "\n" (List.drop_right 1 lines), last)
+    else
+      (text, "")
+  | None -> (text, "")
+
+/// Truncates `read` output to `limit` bytes while preserving its trailing
+/// `[showing lines ...; pass offset=...]` continuation hint.
+truncate_read_output : String -> Int -> String
+let truncate_read_output text limit =
+  if Bytes.length (Bytes.encode_utf8 text) <= limit then
+    text
+  else
+    let (body, trailer) = split_read_trailer text
+    if trailer == "" then
+      truncate_model_text text limit
+    else
+      let reserve = Bytes.length (Bytes.encode_utf8 trailer) + 20
+      let body_limit = Int.max 0 (limit - reserve)
+      "\{truncate_model_text body body_limit}\n\{trailer}"
+
+/// Per-tool model context budget: `read` keeps up to 50 KB with its
+/// continuation trailer, `shell` keeps head + tail, `grep`/`glob` get
+/// dedicated search caps, and other tools get an 8 KB cap.
+truncate_tool_output : String -> String -> String
+let truncate_tool_output tool output =
+  match tool with
+  | "read" -> truncate_read_output output 51200
+  | "grep" -> truncate_model_text output 16384
+  | "glob" -> truncate_model_text output 12288
+  | "shell" -> truncate_head_tail output 4096 12288
+  | "web_fetch" -> truncate_model_text output 16384
+  | "read_session" -> truncate_model_text output 16384
+  | _ -> truncate_model_text output 8192
+
+/// Per-tool stored output cap for turn logs/UI: keeps 64 KB so 50 KB `read`
+/// outputs stay intact and long `shell` logs preserve both head and tail.
+truncate_stored_tool_output : String -> String -> String
+let truncate_stored_tool_output tool output =
+  match tool with
+  | "read" -> truncate_read_output output 65536
+  | "shell" -> truncate_head_tail output 16384 49152
+  | _ -> truncate_model_text output 65536
 
 message_json : String -> String -> String
 let message_json role content_raw =
@@ -1699,11 +1772,15 @@ let tool_group_messages text group logged reasoning =
       List.map
         (fun raw ->
           let log = JsonObject.fields raw
+          let tool_name = field_string "tool" log
           JsonObject.object_of_pairs [
             ("role", "\"tool\""),
             ("tool_call_id", JsonObject.quote (field_string "call_id" log)),
-            ("name", JsonObject.quote (field_string "tool" log)),
-            ("content", JsonObject.quote (truncate_model_text (field_string "output" log) 4000)),
+            ("name", JsonObject.quote tool_name),
+            (
+              "content",
+              JsonObject.quote (truncate_tool_output tool_name (field_string "output" log)),
+            ),
           ]
         )
         kept

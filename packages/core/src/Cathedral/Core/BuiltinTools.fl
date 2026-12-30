@@ -134,7 +134,7 @@ let spec_of tool =
     Some
       ({
         required = ["pattern"]
-        optional = []
+        optional = ["path"]
         aliases = [("file_path", "path"), ("filePath", "path")]
       })
   | "grep" ->
@@ -291,7 +291,7 @@ let window_step lines start_idx acc index =
   else
     let line = "\{index + 1}: \{Option.with_default "" (List.get index lines)}\n"
     let line_bytes = Http.byte_length line
-    if acc.byte_count + line_bytes > 32768 && acc.actual_end > start_idx then
+    if acc.byte_count + line_bytes > 50000 && acc.actual_end > start_idx then
       ({
         text = acc.text
         byte_count = acc.byte_count
@@ -565,11 +565,64 @@ let glob_relative ws hit =
     else
       Some candidate
 
+/// Splits a semicolon-separated multi-path or multi-pattern argument into
+/// trimmed non-empty segments.
+split_multi_arg : String -> List String
+let split_multi_arg raw = String.split ";" raw |> List.map String.trim |> List.filter (!= "")
+
+/// Resolves one or more workspace-relative paths, defaulting to `[ws]` when
+/// empty. Fails on the first invalid or out-of-workspace path.
+resolve_workspace_paths :
+  String -> List String ->{FileSystem.FileSystem, Async, Path.Path} Result String (List String)
+let resolve_workspace_paths ws raw_paths =
+  if List.is_empty raw_paths then
+    Ok [ws]
+  else
+    List.fold_effect
+      (fun acc raw ->
+        match acc with
+        | Err err -> Err err
+        | Ok roots ->
+          match Fs.resolve_workspace_path ws raw with
+          | Err err -> Err err
+          | Ok resolved -> Ok (List.append roots [resolved])
+      )
+      (Ok [])
+      raw_paths
+
+join_rel : String -> String -> String
+let join_rel prefix rel = if prefix == "" then rel else "\{prefix}/\{rel}"
+
+dedup_strings : List String -> List String
+let dedup_strings items =
+  let (kept, _) =
+    List.fold_left
+      (fun (acc, seen) item ->
+        if HashSet.member item seen then
+          (acc, seen)
+        else
+          (List.append acc [item], HashSet.insert item seen)
+      )
+      ([], HashSet.with EqHash.canonical)
+      items
+  kept
+
 glob_matches : String -> String ->{FileSystem.FileSystem, Async} List String
 let glob_matches ws pattern =
   match Fs.attempt (fun () -> FileSystem.glob { exclude = []; root = Some ws } pattern) with
   | Err _ -> []
   | Ok hits -> List.filter_map (glob_relative ws) hits
+
+glob_matches_in : String -> String -> List String ->{FileSystem.FileSystem, Async} List String
+let glob_matches_in ws root patterns =
+  let prefix = relative_prefix ws root
+  List.fold_effect
+    (fun acc pattern ->
+      let hits = glob_matches root pattern
+      List.append acc (List.map (join_rel prefix) hits)
+    )
+    []
+    patterns
 
 is_file_entry : String ->{FileSystem.FileSystem, Async} Bool
 let is_file_entry path = Fs.entry_kind path != "dir"
@@ -577,36 +630,42 @@ let is_file_entry path = Fs.entry_kind path != "dir"
 glob_tool :
   String -> List (String, String) ->{FileSystem.FileSystem, Async, Path.Path} Result String String
 let glob_tool ws args =
-  let pattern = arg_of "pattern" args
-  let matched = glob_matches ws pattern
-  let enumerated =
-    match Fs.attempt (fun () -> FileSystem.read_directory true ws) with
-    | Err _ -> []
-    | Ok paths -> paths
-  let matched_set = HashSet.from_list EqHash.canonical matched
-  let enumerated_set = HashSet.from_list EqHash.canonical enumerated
-  let keep rel =
-    HashSet.member rel matched_set
-      && not (Fs.has_ignored_dir glob_skipped_dirs (String.split "/" rel))
-  let ordered =
-    List.fold_effect
-      (fun acc rel ->
-        if keep rel && is_file_entry (Path.join [ws, rel]) then List.append acc [rel] else acc
+  let patterns = split_multi_arg (arg_of "pattern" args)
+  let raw_paths = split_multi_arg (arg_of "path" args)
+  resolve_workspace_paths ws raw_paths
+  |> Http.bind_eff (fun roots ->
+    let matched =
+      List.fold_effect (fun acc root -> List.append acc (glob_matches_in ws root patterns)) [] roots
+      |> dedup_strings
+    let enumerated =
+      match Fs.attempt (fun () -> FileSystem.read_directory true ws) with
+      | Err _ -> []
+      | Ok paths -> paths
+    let matched_set = HashSet.from_list EqHash.canonical matched
+    let enumerated_set = HashSet.from_list EqHash.canonical enumerated
+    let keep rel =
+      HashSet.member rel matched_set
+        && not (Fs.has_ignored_dir glob_skipped_dirs (String.split "/" rel))
+    let ordered =
+      List.fold_effect
+        (fun acc rel ->
+          if keep rel && is_file_entry (Path.join [ws, rel]) then List.append acc [rel] else acc
+        )
+        []
+        enumerated
+    let extras =
+      List.filter (fun rel -> not (HashSet.member rel enumerated_set)) matched
+      |> List.filter (fun rel ->
+        rel != "" && not (Fs.has_ignored_dir glob_skipped_dirs (String.split "/" rel))
       )
-      []
-      enumerated
-  let extras =
-    List.filter (fun rel -> not (HashSet.member rel enumerated_set)) matched
-    |> List.filter (fun rel ->
-      rel != "" && not (Fs.has_ignored_dir glob_skipped_dirs (String.split "/" rel))
-    )
-    |> List.sort
-  let extras =
-    List.fold_effect
-      (fun acc rel -> if is_file_entry (Path.join [ws, rel]) then List.append acc [rel] else acc)
-      []
-      extras
-  Ok (String.join "\n" (List.take 200 (List.append ordered extras)))
+      |> List.sort
+    let extras =
+      List.fold_effect
+        (fun acc rel -> if is_file_entry (Path.join [ws, rel]) then List.append acc [rel] else acc)
+        []
+        extras
+    Ok (String.join "\n" (List.take 200 (List.append ordered extras)))
+  )
 
 /// The line matcher of `grep`: a JS regular expression when `regex` is
 /// set (the old Go code used its regexp engine with a `(?i)` prefix; the
@@ -700,30 +759,47 @@ let grep_tool ws args =
       (parse_bool_arg (arg_of "ignore_case" args))
     |> Http.bind_eff (grep_search ws args)
 
+dedup_grep_files : List GrepFile -> List GrepFile
+let dedup_grep_files files =
+  let (kept, _) =
+    List.fold_left
+      (fun (acc, seen) file ->
+        if HashSet.member file.rel seen then
+          (acc, seen)
+        else
+          (List.append acc [file], HashSet.insert file.rel seen)
+      )
+      ([], HashSet.with EqHash.canonical)
+      files
+  kept
+
 grep_search :
   String ->
   List (String, String) ->
   (String -> Bool) ->{FileSystem.FileSystem, Async, Path.Path}
   Result String String
 let grep_search ws args matcher =
-  let glob_arg = arg_of "glob" args
-  let glob_pat = if glob_arg == "" then "**/*" else glob_arg
+  let glob_pats = split_multi_arg (arg_of "glob" args)
   let max_hits = parse_positive_int (arg_of "max_results" args) 200 2000
-  let path_arg = arg_of "path" args
-  let root_result =
-    if String.trim path_arg == "" then Ok ws else Fs.resolve_workspace_path ws path_arg
-  root_result
-  |> Http.bind_eff (fun root ->
+  let raw_paths = split_multi_arg (arg_of "path" args)
+  resolve_workspace_paths ws raw_paths
+  |> Http.bind_eff (fun roots ->
     let matched =
-      if glob_pat == "**/*" then
+      if List.is_empty glob_pats || List.contains "**/*" glob_pats then
         None
       else
-        Some (HashSet.from_list EqHash.canonical (glob_matches ws glob_pat))
-    let prefix = relative_prefix ws root
-    let files = grep_files root prefix
+        Some (HashSet.from_list EqHash.canonical (glob_matches_in ws ws glob_pats))
+    let files =
+      List.fold_effect
+        (fun acc root -> List.append acc (grep_files root (relative_prefix ws root)))
+        []
+        roots
+      |> dedup_grep_files
     let acc =
       List.fold_effect
-        (fun (acc : GrepAcc) file -> grep_step file matcher matched acc)
+        (fun (acc : GrepAcc) file ->
+          if List.length acc.hits >= max_hits then acc else grep_step file matcher matched acc
+        )
         ({ hits = [] })
         files
     Ok (String.join "\n" (List.take max_hits acc.hits))

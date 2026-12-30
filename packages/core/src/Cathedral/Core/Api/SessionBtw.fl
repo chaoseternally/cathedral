@@ -33,6 +33,7 @@ import Cathedral.Core.AgentContext as AgentContext
 import Cathedral.Core.AgentRun as AgentRun
 import Cathedral.Core.BuiltinTools as BuiltinTools
 import Cathedral.Core.Config as Config
+import Cathedral.Core.LlmProtocol as LlmProtocol
 import Cathedral.Core.FfiTypes as Ffi
 import Cathedral.Core.Http as Http
 import Cathedral.Core.Policy as Policy
@@ -92,10 +93,6 @@ let append_text current next =
     next
   else
     "\{current}\n\{next}"
-
-truncate_output : String -> String
-let truncate_output output =
-  if String.length output > 32768 then "\{String.slice 0 32768 output}\n...[truncated]" else output
 
 /// The side question as a user message closing the transcript: the provider
 /// sees the chat exactly as the main turn would, question last.
@@ -201,7 +198,7 @@ let emit_tool env data =
     detail
     arguments = call.arguments
     status = Contract.ToolStatus.value status
-    output = truncate_output output
+    output = LlmProtocol.truncate_stored_tool_output call.name output
     duration_ms = 0
     child = None
   })

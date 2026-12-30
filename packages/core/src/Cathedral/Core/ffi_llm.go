@@ -1442,9 +1442,7 @@ func (d *cathedralDaemon) streamOpenAICompat(ctx context.Context, sessionID stri
 				}
 			}
 
-			if len(out) > 32768 {
-				out = out[:32768] + "\n...[truncated]"
-			}
+			out = truncateStoredToolOutput(tc.Function.Name, out)
 			toolLogs = append(toolLogs, toolCallLog{
 				CallID:     tc.ID,
 				Tool:       tc.Function.Name,
@@ -1462,6 +1460,71 @@ func (d *cathedralDaemon) streamOpenAICompat(ctx context.Context, sessionID stri
 			})
 		}
 	}
+}
+
+// truncateStoredToolOutput mirrors LlmProtocol.truncate_stored_tool_output for
+// Go-side tool loops: keeps 64 KB so 50 KB read outputs stay intact and long
+// shell logs preserve both head and tail.
+func truncateStoredToolOutput(tool, output string) string {
+	const limit = 65536
+	if len(output) <= limit {
+		return output
+	}
+	if tool == "shell" {
+		const headLimit = 16384
+		const tailLimit = 49152
+		headCut := utf8HeadCut(output, headLimit)
+		tailCut := utf8TailCut(output, len(output)-tailLimit)
+		omitted := len(output) - headLimit - tailLimit
+		if omitted < 0 {
+			omitted = 0
+		}
+		return fmt.Sprintf("%s\n...[truncated %d bytes]...\n%s", output[:headCut], omitted, output[tailCut:])
+	}
+	if tool == "read" {
+		if idx := strings.LastIndex(output, "\n"); idx >= 0 {
+			last := output[idx+1:]
+			if strings.HasPrefix(last, "[showing lines ") {
+				body := output[:idx]
+				bodyLimit := limit - len(last) - 20
+				if bodyLimit < 0 {
+					bodyLimit = 0
+				}
+				cut := utf8HeadCut(body, bodyLimit)
+				return body[:cut] + "\n...[truncated]\n" + last
+			}
+		}
+	}
+	cut := utf8HeadCut(output, limit)
+	return output[:cut] + "\n...[truncated]"
+}
+
+func utf8HeadCut(s string, limit int) int {
+	if limit >= len(s) {
+		return len(s)
+	}
+	if limit <= 0 {
+		return 0
+	}
+	cut := limit
+	for cut > 0 && (s[cut]&0xC0) == 0x80 {
+		cut--
+	}
+	return cut
+}
+
+func utf8TailCut(s string, start int) int {
+	if start <= 0 {
+		return 0
+	}
+	if start >= len(s) {
+		return len(s)
+	}
+	cut := start
+	for cut < len(s) && (s[cut]&0xC0) == 0x80 {
+		cut++
+	}
+	return cut
 }
 
 // ============================================================================

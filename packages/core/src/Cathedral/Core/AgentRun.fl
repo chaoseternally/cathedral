@@ -29,6 +29,7 @@ import Cathedral.Core.AgentContext as AgentContext
 import Cathedral.Core.AgentLoop as AgentLoop
 import Cathedral.Core.BuiltinTools as BuiltinTools
 import Cathedral.Core.FfiTypes as Ffi
+import Cathedral.Core.LlmProtocol as LlmProtocol
 import Cathedral.Core.Storage.Sessions as SessionStore
 import Cathedral.Core.Storage.Messages as MessageStore
 import Cathedral.Core.Hooks as Hooks
@@ -178,10 +179,6 @@ let checkpoint_turn input acc logs parts =
 checkpoint_acc : RunInput -> Acc ->{Host.Clock, Db.Db, SessionHost.SessionHost} Unit
 let checkpoint_acc = (checkpoint_turn _1 _2 _2.logs _2.parts)
 
-truncate_output : String -> String
-let truncate_output output =
-  if String.length output > 32768 then "\{String.slice 0 32768 output}\n...[truncated]" else output
-
 type alias ToolRun = {
   input : RunInput
   call_id : String
@@ -208,7 +205,7 @@ let tool_record run status output duration_ms = {
   detail = run.detail
   arguments = run.arguments_json
   status = Contract.ToolStatus.value status
-  output = truncate_output output
+  output = LlmProtocol.truncate_stored_tool_output run.tool output
   duration_ms
   child = None
 }
@@ -423,7 +420,7 @@ let run_tool_search input data =
     detail = query
     arguments = arguments_json
     status = Contract.ToolStatus.value Contract.ToolOk
-    output = truncate_output output
+    output = LlmProtocol.truncate_stored_tool_output data.tool output
     duration_ms = 0
     child = None
   })
@@ -478,7 +475,7 @@ let run_one_regular input data =
       detail
       arguments = arguments_json
       status = Contract.ToolStatus.value Contract.ToolError
-      output = truncate_output output
+      output = LlmProtocol.truncate_stored_tool_output tool output
       duration_ms = 0
       child = None
     })
@@ -588,7 +585,7 @@ let run_call input call =
           detail = call.arguments
           arguments = call.arguments
           status = Contract.ToolStatus.value Contract.ToolError
-          output = truncate_output output
+          output = LlmProtocol.truncate_stored_tool_output call.name output
           duration_ms = 0
           child = None
         })
