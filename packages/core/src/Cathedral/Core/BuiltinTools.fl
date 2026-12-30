@@ -579,14 +579,11 @@ let resolve_workspace_paths ws raw_paths =
     Ok [ws]
   else
     List.fold_effect
-      (fun acc raw ->
-        match acc with
-        | Err err -> Err err
-        | Ok roots ->
-          match Fs.resolve_workspace_path ws raw with
-          | Err err -> Err err
-          | Ok resolved -> Ok (List.append roots [resolved])
-      )
+      (fun acc raw -> do {
+        roots <- acc
+        resolved <- Fs.resolve_workspace_path ws raw
+        Ok (List.append roots [resolved])
+      })
       (Ok [])
       raw_paths
 

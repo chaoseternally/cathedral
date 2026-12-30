@@ -211,6 +211,7 @@ func TestPluginLLMCompleteNativeSuccessPreservesBasePrompt(t *testing.T) {
 	srv, captured := pluginLLMNativeServer(t)
 	proc := pluginLLMNativeProc(t, srv.URL)
 
+	base := withCathedralBasePrompt("")
 	// The plugin tries to lead with its own prompt (and even inlines the
 	// base prompt at the tail); the daemon must still send the base prompt
 	// first, exactly once, followed by the plugin layers.
@@ -218,7 +219,7 @@ func TestPluginLLMCompleteNativeSuccessPreservesBasePrompt(t *testing.T) {
 		"provider":      "opencode-go",
 		"model":         "test-model",
 		"thinking":      "high",
-		"system_prompt": "Be terse. " + cathedralBasePrompt,
+		"system_prompt": "Be terse. " + base,
 		"messages": []map[string]string{
 			{"role": "system", "content": "extra layer"},
 			{"role": "user", "content": "hi"},
@@ -248,10 +249,10 @@ func TestPluginLLMCompleteNativeSuccessPreservesBasePrompt(t *testing.T) {
 		t.Fatalf("provider messages = %+v", captured.Messages)
 	}
 	system := captured.Messages[0].Content
-	if !strings.HasPrefix(system, cathedralBasePrompt) {
+	if !strings.HasPrefix(system, base) {
 		t.Fatalf("system prompt does not lead with base prompt: %.120q", system)
 	}
-	if strings.Count(system, cathedralBasePrompt) != 1 {
+	if strings.Count(system, base) != 1 {
 		t.Fatalf("base prompt must appear exactly once: %q", system)
 	}
 	if !strings.Contains(system, "Be terse.") || !strings.Contains(system, "extra layer") {

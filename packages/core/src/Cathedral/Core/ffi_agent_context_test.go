@@ -9,25 +9,26 @@ import (
 )
 
 func TestCathedralBasePromptLeadsAndSurvivesStripping(t *testing.T) {
-	if !strings.HasPrefix(cathedralBasePrompt, "You are an agent running inside Cathedral.") {
-		t.Fatalf("base prompt text drifted: %.40q", cathedralBasePrompt)
+	base := withCathedralBasePrompt("")
+	if !strings.HasPrefix(base, "You are an agent running inside Cathedral.") {
+		t.Fatalf("base prompt text drifted: %.40q", base)
 	}
 	ensured := withCathedralBasePrompt("hook replacement only")
-	if !strings.HasPrefix(ensured, cathedralBasePrompt) {
+	if !strings.HasPrefix(ensured, base) {
 		t.Fatalf("base prompt must lead: %.80q", ensured)
 	}
-	if strings.Count(ensured, cathedralBasePrompt) != 1 {
+	if strings.Count(ensured, base) != 1 {
 		t.Fatalf("base prompt must appear once: %q", ensured)
 	}
-	moved := withCathedralBasePrompt("tail\n\n" + cathedralBasePrompt)
-	if !strings.HasPrefix(moved, cathedralBasePrompt) || strings.Count(moved, cathedralBasePrompt) != 1 {
+	moved := withCathedralBasePrompt("tail\n\n" + base)
+	if !strings.HasPrefix(moved, base) || strings.Count(moved, base) != 1 {
 		t.Fatalf("moved base prompt must be restored to the front once: %.80q", moved)
 	}
 	if got := withCathedralBasePrompt(ensured); got != ensured {
 		t.Fatalf("withCathedralBasePrompt must be idempotent")
 	}
 	joined := joinPromptLayers("", "ROLE", "  ", "PROJECT")
-	if !strings.HasPrefix(joined, cathedralBasePrompt+"\n\nROLE\n\nPROJECT") {
+	if !strings.HasPrefix(joined, base+"\n\nROLE\n\nPROJECT") {
 		t.Fatalf("joinPromptLayers order wrong: %.120q", joined)
 	}
 }
