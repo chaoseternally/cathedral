@@ -963,6 +963,24 @@ func editFileSnippet(absPath, relPath, oldText, newText string, replaceAll bool)
 	return fmt.Sprintf("edited %s (%s)\n%s", relPath, outcome.Label, outcome.Snippet), nil
 }
 
+func editFileWithArgs(absPath, relPath string, args map[string]string) (string, error) {
+	b, err := os.ReadFile(absPath)
+	if err != nil {
+		return "", err
+	}
+	if isBinaryBytes(b) {
+		return "", fmt.Errorf("binary file (%d bytes), cannot edit as text", len(b))
+	}
+	outcome, err := callEditArgsDups(string(b), args)
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(absPath, []byte(outcome.Updated), 0o644); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("edited %s (%s)\n%s", relPath, outcome.Label, outcome.Snippet), nil
+}
+
 func normalizeToolArgs(tool string, raw map[string]string) (map[string]string, error) {
 	return callNormalizeToolArgsFlick(tool, raw)
 }

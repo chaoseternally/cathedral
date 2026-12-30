@@ -397,7 +397,7 @@ func (d *cathedralDaemon) executeScopedHostTool(ctx context.Context, rt pluginSc
 		if pErr != nil {
 			return "", pErr
 		}
-		out, eErr := editFileSnippet(p, args["path"], args["old"], args["new"], parseBoolArg(args["replace_all"]))
+		out, eErr := editFileWithArgs(p, args["path"], args)
 		d.logScopedTool(rt, name, effect, detail, statusOrErr(eErr), statusLabel(eErr))
 		return out, eErr
 

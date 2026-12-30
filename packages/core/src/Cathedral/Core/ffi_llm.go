@@ -479,25 +479,6 @@ func withoutCoreTools(tools []map[string]any) []map[string]any {
 	return callLlmFilterOpenAIToolsFlick(tools, nil, []string{"core"}, "")
 }
 
-func policyRuleForEffect(pol policyProfile, effect string) string {
-	switch effect {
-	case "fs_read":
-		return pol.FsRead
-	case "fs_write":
-		return pol.FsWrite
-	case "shell":
-		return pol.Shell
-	case "net":
-		return pol.Net
-	case "mcp":
-		return pol.Mcp
-	case "subagent":
-		return pol.Subagent
-	default:
-		return "deny"
-	}
-}
-
 func builtInOpenAIToolsForPolicy(ctx context.Context, pol policyProfile) []map[string]any {
 	tools := builtInOpenAITools()
 	runtime := subagentRuntimeOf(ctx)

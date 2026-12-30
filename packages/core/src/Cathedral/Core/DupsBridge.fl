@@ -2,6 +2,7 @@
 /// rendering, workspace/instructions rules and builtin tool execution. Kept in
 /// its own module so Go callers avoid the wider kernel modules' merge surface.
 module Cathedral.Core.DupsBridge exposing (
+  edit_args_json,
   edit_text_json,
   handoff_token_cap,
   instructions_candidates_json,
@@ -144,7 +145,7 @@ let workspace_tool_result ws tool args =
 
 workspace_tool_json : String -> String -> String ->{Async} String
 let workspace_tool_json ws tool args_json =
-  let args = JsonObject.string_pairs args_json
+  let args = JsonObject.arg_pairs args_json
   let result = provide (Layer.merge FileSystem.node Path.layer) {
     workspace_tool_result ws tool args
   }
@@ -161,6 +162,19 @@ let edit_text_json original old_text new_text replace_all =
       ("updated", JsonObject.quote plan.updated),
       ("label", JsonObject.quote plan.label),
       ("value", JsonObject.quote snippet),
+    ]
+
+edit_args_json : String -> String -> String
+let edit_args_json original args_json =
+  let args = JsonObject.arg_pairs args_json
+  match BuiltinTools.plan_edit_args original args with
+  | Err message -> result_json (Err message)
+  | Ok plan ->
+    JsonObject.object_of_pairs [
+      ("ok", "true"),
+      ("updated", JsonObject.quote plan.updated),
+      ("label", JsonObject.quote plan.label),
+      ("value", JsonObject.quote plan.snippet),
     ]
 
 skill_content_result :
@@ -231,6 +245,7 @@ let keep_linked probe =
     let _ = session_source_workspace store ""
     let _ = read_window_text "" 0 0
     let _ = edit_text_json "" "" "" false
+    let _ = edit_args_json "" "{}"
     let _ = format_session_page_json "{}" "[]" "{}"
     String.length (instructions_section "" "" "")
       + String.length (workspace_tool_json "" "read" "{}")

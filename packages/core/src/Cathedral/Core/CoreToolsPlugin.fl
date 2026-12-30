@@ -99,7 +99,8 @@ let tools_list_json =
     {
       plugin_id = "cathedral-core-tools"
       name = "write"
-      description = "Create or overwrite a file in the current project workspace."
+      description =
+        "Create or overwrite a workspace file (creates parent dirs). Prefer `edit` for partial changes."
       effect = Contract.FsWrite
       parameters_json =
         "{\"properties\":{\"content\":{\"description\":\"Full file contents.\",\"type\":\"string\"},\"path\":{\"description\":\"Relative path to write.\",\"type\":\"string\"}},\"required\":[\"path\",\"content\"],\"type\":\"object\"}"
@@ -108,10 +109,10 @@ let tools_list_json =
       plugin_id = "cathedral-core-tools"
       name = "edit"
       description =
-        "Replace an exact text snippet in a workspace file. Fails if `old` matches more than once unless `replace_all` is true."
+        "Replace text in a workspace file. Pass `old`+`new` for one edit, or `edits` ([{old,new,replace_all?}]) for multiple atomic edits. Fails on ambiguous match unless `replace_all` is true."
       effect = Contract.FsWrite
       parameters_json =
-        "{\"properties\":{\"new\":{\"description\":\"Replacement text.\",\"type\":\"string\"},\"old\":{\"description\":\"Exact existing text to replace.\",\"type\":\"string\"},\"path\":{\"description\":\"Relative path to the file.\",\"type\":\"string\"},\"replace_all\":{\"description\":\"Replace every occurrence instead of requiring a unique match (default false).\",\"type\":\"boolean\"}},\"required\":[\"path\",\"old\",\"new\"],\"type\":\"object\"}"
+        "{\"properties\":{\"edits\":{\"description\":\"Atomic list of edits (instead of old/new).\",\"items\":{\"properties\":{\"new\":{\"type\":\"string\"},\"old\":{\"type\":\"string\"},\"replace_all\":{\"type\":\"boolean\"}},\"required\":[\"old\",\"new\"],\"type\":\"object\"},\"type\":\"array\"},\"new\":{\"description\":\"Replacement text (empty to delete).\",\"type\":\"string\"},\"old\":{\"description\":\"Text to replace.\",\"type\":\"string\"},\"path\":{\"description\":\"Relative file path.\",\"type\":\"string\"},\"replace_all\":{\"description\":\"Replace all occurrences (default false).\",\"type\":\"boolean\"}},\"required\":[\"path\"],\"type\":\"object\"}"
     },
     {
       plugin_id = "cathedral-core-tools"

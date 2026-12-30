@@ -73,7 +73,7 @@ let parse_skill_frontmatter_json fallback_name content =
 /// Output is `{"ok": true, "args": {...}}` or `{"ok": false, "error": "..."}`.
 normalize_tool_args_json : String -> String -> String
 let normalize_tool_args_json tool raw_json =
-  let pairs = JsonObject.string_pairs raw_json
+  let pairs = JsonObject.arg_pairs raw_json
   match BuiltinTools.normalize_tool_args tool pairs with
   | Ok normalized ->
     let args_json =

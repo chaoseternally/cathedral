@@ -24,6 +24,16 @@ let parse raw =
     | Err _ -> Err "not a JSON object"
     | Ok entries -> Ok (List.map (fun (key, value) -> (key, Json.stringify value)) entries)
 
+/// Elements of a JSON array as raw JSON fragments, or why the text is not one.
+array_elements : String -> Result String (List String)
+let array_elements raw =
+  match Json.parse raw with
+  | Err _ -> Err "invalid json"
+  | Ok input ->
+    match Codec.decode_result (Codec.list Json.json) input with
+    | Err _ -> Err "not a JSON array"
+    | Ok items -> Ok (List.map Json.stringify items)
+
 raw_field : String -> List (String, String) -> Option String
 let raw_field key fields =
   match List.find (fun (name, _) -> name == key) fields with

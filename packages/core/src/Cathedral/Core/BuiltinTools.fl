@@ -118,8 +118,8 @@ let spec_of tool =
   | "edit" ->
     Some
       ({
-        required = ["path", "old", "new"]
-        optional = ["replace_all"]
+        required = ["path"]
+        optional = ["old", "new", "edits", "replace_all"]
         aliases = [
           ("file_path", "path"),
           ("filePath", "path"),
@@ -176,6 +176,26 @@ let is_missing_required key args =
   | None -> true
   | Some value -> if key == "new" || key == "content" then false else String.trim value == ""
 
+validate_edit_args : List (String, String) -> Result String (List (String, String))
+let validate_edit_args args =
+  let has_edits = Option.is_some (arg_opt "edits" args)
+  let has_old = Option.is_some (arg_opt "old" args)
+  let has_new = Option.is_some (arg_opt "new" args)
+  let expected = "expected: path, old, new (or edits), optional: replace_all"
+  if has_edits && (has_old || has_new) then
+    Err "pass either \"old\"/\"new\" or \"edits\", not both"
+  else if has_edits then
+    if String.trim (arg_of "edits" args) == "" then
+      Err "missing required parameter \"edits\" (\{expected})"
+    else
+      Ok args
+  else if not has_old || String.trim (arg_of "old" args) == "" then
+    Err "missing required parameter \"old\" (\{expected})"
+  else if has_new then
+    Ok args
+  else
+    Err "missing required parameter \"new\" (\{expected})"
+
 /// Normalizes raw tool arguments against the tool's spec: aliases fold
 /// into their canonical names, anything unknown or a missing required
 /// parameter fails with the old Go error texts.
@@ -192,7 +212,7 @@ let normalize_tool_args tool raw =
     | None ->
       match List.find (is_missing_required _ aliased) spec.required with
       | Some key -> Err "missing required parameter \"\{key}\" (\{expected})"
-      | None -> Ok aliased
+      | None -> if tool == "edit" then validate_edit_args aliased else Ok aliased
 
 /// The old Go `parsePositiveInt`: unparsable or non-positive input takes
 /// the fallback, a positive cap clamps the result.
@@ -442,32 +462,359 @@ let replace_first needle replacement subject =
       ++ String.slice (index + String.length needle) (String.length subject) subject
   | None -> subject
 
-type alias EditRequest = {
-  raw_path : String
+type alias EditOp = {
   old_text : String
   new_text : String
   replace_all : Bool
 }
 
+type alias EditRequest = {
+  raw_path : String
+  ops : List EditOp
+}
+
+type alias EditPlan = {
+  updated : String
+  label : String
+  replacements : Int
+}
+
+type alias MultiEditPlan = {
+  updated : String
+  label : String
+  snippet : String
+}
+
+type alias MultiEditAcc = {
+  text : String
+  index : Int
+  total_replacements : Int
+  snippets : List String
+  omitted : Int
+}
+
+edit_item_aliases : List (String, String)
+let edit_item_aliases = [
+  ("old_string", "old"),
+  ("oldString", "old"),
+  ("new_string", "new"),
+  ("newString", "new"),
+  ("replaceAll", "replace_all"),
+]
+
+build_edit_op : Int -> Bool -> List (String, String) -> Result String EditOp
+let build_edit_op index default_replace_all aliased =
+  match (arg_opt "old" aliased, arg_opt "new" aliased) with
+  | (None, _) -> Err "edit #\{index}: missing required parameter \"old\""
+  | (_, None) -> Err "edit #\{index}: missing required parameter \"new\""
+  | (Some old_text, Some new_text) ->
+    if old_text == "" then
+      Err "edit #\{index}: old text must not be empty"
+    else if old_text == new_text then
+      Err "edit #\{index}: old and new text are identical"
+    else
+      let replace_all =
+        match arg_opt "replace_all" aliased with
+        | Some raw_bool -> parse_bool_arg raw_bool
+        | None -> default_replace_all
+      Ok ({ old_text; new_text; replace_all })
+
+parse_edit_item : Int -> Bool -> String -> Result String EditOp
+let parse_edit_item index default_replace_all raw_item =
+  match JsonObject.parse raw_item with
+  | Err _ -> Err "edit #\{index}: expected a JSON object with \"old\" and \"new\""
+  | Ok _ ->
+    let aliased = List.fold_left apply_alias (JsonObject.arg_pairs raw_item) edit_item_aliases
+    let allowed = ["old", "new", "replace_all"]
+    match List.find (fun (key, _) -> not (List.contains key allowed)) aliased with
+    | Some (key, _) ->
+      Err "edit #\{index}: unknown parameter \"\{key}\" (expected: old, new, optional: replace_all)"
+    | None -> build_edit_op index default_replace_all aliased
+
+parse_edit_items : Int -> Bool -> List String -> List EditOp -> Result String (List EditOp)
+let rec parse_edit_items index default_replace_all remaining acc =
+  match List.get 0 remaining with
+  | None -> Ok acc
+  | Some raw_item -> do {
+    op <- parse_edit_item index default_replace_all raw_item
+    parse_edit_items (index + 1) default_replace_all (List.drop 1 remaining) (List.append acc [op])
+  }
+
+parse_edit_ops : List (String, String) -> Result String (List EditOp)
+let parse_edit_ops args =
+  let default_replace_all = parse_bool_arg (arg_of "replace_all" args)
+  match arg_opt "edits" args with
+  | Some raw_edits ->
+    if Option.is_some (arg_opt "old" args) || Option.is_some (arg_opt "new" args) then
+      Err "pass either \"old\"/\"new\" or \"edits\", not both"
+    else
+      match JsonObject.array_elements raw_edits with
+      | Err _ -> Err "parameter \"edits\" must be a JSON array of {old, new} objects"
+      | Ok items ->
+        if List.is_empty items then
+          Err "parameter \"edits\" must not be empty"
+        else
+          parse_edit_items 1 default_replace_all items []
+  | None ->
+    let old_text = arg_of "old" args
+    let new_text = arg_of "new" args
+    if old_text == "" then
+      Err "old text must not be empty"
+    else if old_text == new_text then
+      Err "old and new text are identical"
+    else
+      Ok [{ old_text; new_text; replace_all = default_replace_all }]
+
+trim_trailing_hws : String -> String
+let rec trim_trailing_hws line =
+  if String.ends_with " " line || String.ends_with "\t" line then
+    trim_trailing_hws (String.slice 0 (String.length line - 1) line)
+  else
+    line
+
+lines_match_at : List String -> List String -> Int -> Bool
+let lines_match_at orig_norm old_norm start =
+  let old_len = List.length old_norm
+  List.fold_left
+    (fun matched offset ->
+      matched
+        && Option.with_default "" (List.get (start + offset) orig_norm)
+          == Option.with_default "" (List.get offset old_norm)
+    )
+    true
+    (List.range 0 old_len)
+
+type alias LineSearch = {
+  orig_norm : List String
+  old_norm : List String
+  max_start : Int
+}
+
+type alias LineSplice = {
+  orig_lines : List String
+  new_lines : List String
+  old_len : Int
+}
+
+find_line_matches : LineSearch -> Int -> List Int -> List Int
+let rec find_line_matches search index acc =
+  if index > search.max_start then
+    acc
+  else if lines_match_at search.orig_norm search.old_norm index then
+    find_line_matches search (index + List.length search.old_norm) (List.append acc [index])
+  else
+    find_line_matches search (index + 1) acc
+
+splice_line_matches : LineSplice -> List Int -> Int -> List String -> List String
+let rec splice_line_matches splice starts cursor acc =
+  match List.get 0 starts with
+  | None -> List.append acc (List.drop cursor splice.orig_lines)
+  | Some start ->
+    let before = splice.orig_lines |> List.drop cursor |> List.take (start - cursor)
+    let next_acc = List.append (List.append acc before) splice.new_lines
+    splice_line_matches splice (List.drop 1 starts) (start + splice.old_len) next_acc
+
+plan_edit_exact : String -> EditOp -> String -> Option (Result String EditPlan)
+let plan_edit_exact original op note =
+  let count = count_occurrences op.old_text original
+  if count == 0 then
+    None
+  else if count > 1 && not op.replace_all then
+    Some
+      (Err
+        "target text matched \{count} times\{note}; provide more surrounding context or pass replace_all=true")
+  else
+    let first_pos = Option.with_default 0 (String.index_of op.old_text original)
+    let line_num = List.length (String.split "\n" (String.slice 0 first_pos original))
+    let updated =
+      if op.replace_all then
+        String.replace_all op.old_text op.new_text original
+      else
+        replace_first op.old_text op.new_text original
+    let replacements = if op.replace_all then count else 1
+    let label =
+      if op.replace_all && count > 1 then
+        "\{count} replacements (first at line \{line_num})\{note}"
+      else
+        "1 replacement at line \{line_num}\{note}"
+    Some (Ok ({ updated; label; replacements }))
+
+plan_edit_crlf : String -> EditOp -> Option (Result String EditPlan)
+let plan_edit_crlf original op =
+  let has_crlf = String.contains "\r\n" original
+  if not (has_crlf || String.contains "\r\n" op.old_text) then
+    None
+  else
+    let norm_orig = String.replace_all "\r\n" "\n" original
+    let norm_op : EditOp = {
+      old_text = String.replace_all "\r\n" "\n" op.old_text
+      new_text = String.replace_all "\r\n" "\n" op.new_text
+      replace_all = op.replace_all
+    }
+    match plan_edit_exact norm_orig norm_op " (normalized line endings)" with
+    | None -> None
+    | Some (Err message) -> Some (Err message)
+    | Some (Ok plan) ->
+      let updated = if has_crlf then String.replace_all "\n" "\r\n" plan.updated else plan.updated
+      Some (Ok ({ updated; label = plan.label; replacements = plan.replacements }))
+
+soft_trailing_nl : String -> String -> Option Bool
+let soft_trailing_nl norm_old norm_new =
+  let trailing_nl = String.ends_with "\n" norm_old && norm_old != "\n"
+  if trailing_nl && norm_new != "" && not (String.ends_with "\n" norm_new) then
+    None
+  else
+    Some trailing_nl
+
+split_soft_lines : String -> Bool -> Bool -> List String
+let split_soft_lines text strip_trailing empty_as_nil =
+  if strip_trailing then
+    if empty_as_nil && text == "" then
+      []
+    else
+      String.split "\n" (String.slice 0 (String.length text - 1) text)
+  else
+    String.split "\n" text
+
+apply_soft_line_matches : LineSplice -> Bool -> Bool -> List Int -> Result String EditPlan
+let apply_soft_line_matches splice has_crlf replace_all starts =
+  let count = List.length starts
+  if count > 1 && not replace_all then
+    Err
+      "target text matched \{count} times (after normalizing whitespace/line endings); provide more surrounding context or pass replace_all=true"
+  else
+    let apply_starts = if replace_all then starts else List.take 1 starts
+    let joined = String.join "\n" (splice_line_matches splice apply_starts 0 [])
+    let updated = if has_crlf then String.replace_all "\n" "\r\n" joined else joined
+    let first_line = Option.with_default 0 (List.get 0 apply_starts) + 1
+    let replacements = List.length apply_starts
+    let label =
+      if replace_all && count > 1 then
+        "\{count} replacements (first at line \{first_line}) (normalized whitespace/line endings)"
+      else
+        "1 replacement at line \{first_line} (normalized whitespace/line endings)"
+    Ok ({ updated; label; replacements })
+
+plan_edit_soft_lines : String -> EditOp -> Option (Result String EditPlan)
+let plan_edit_soft_lines original op =
+  let has_crlf = String.contains "\r\n" original
+  let norm_orig = String.replace_all "\r\n" "\n" original
+  let norm_old = String.replace_all "\r\n" "\n" op.old_text
+  let norm_new = String.replace_all "\r\n" "\n" op.new_text
+  match soft_trailing_nl norm_old norm_new with
+  | None -> None
+  | Some trailing_nl ->
+    let orig_lines = String.split "\n" norm_orig
+    let old_lines = split_soft_lines norm_old trailing_nl false
+    let new_lines = split_soft_lines norm_new trailing_nl true
+    let old_len = List.length old_lines
+    let max_start = List.length orig_lines - old_len - (if trailing_nl then 1 else 0)
+    if old_len == 0 || max_start < 0 then
+      None
+    else
+      let search : LineSearch = {
+        orig_norm = List.map trim_trailing_hws orig_lines
+        old_norm = List.map trim_trailing_hws old_lines
+        max_start
+      }
+      let starts = find_line_matches search 0 []
+      if List.is_empty starts then
+        None
+      else
+        let splice : LineSplice = { orig_lines; new_lines; old_len }
+        Some (apply_soft_line_matches splice has_crlf op.replace_all starts)
+
+/// Pure edit planning over already-decoded text: exact match first, then
+/// CRLF normalization, then trailing-whitespace-tolerant line-block match.
+plan_edit : String -> String -> String -> Bool -> Result String EditPlan
+let plan_edit original old_text new_text replace_all =
+  let op : EditOp = { old_text; new_text; replace_all }
+  match plan_edit_exact original op "" with
+  | Some result -> result
+  | None ->
+    match plan_edit_crlf original op with
+    | Some result -> result
+    | None ->
+      match plan_edit_soft_lines original op with
+      | Some result -> result
+      | None -> Err "target text not found in file"
+
+apply_multi_edit_step : MultiEditAcc -> EditOp -> Result String MultiEditAcc
+let apply_multi_edit_step acc op =
+  match plan_edit acc.text op.old_text op.new_text op.replace_all with
+  | Err message -> Err "edit #\{acc.index}: \{message}"
+  | Ok plan ->
+    let (snippets, omitted) =
+      if List.length acc.snippets < 6 then
+        (List.append acc.snippets [format_edit_snippet op.old_text op.new_text], acc.omitted)
+      else
+        (acc.snippets, acc.omitted + 1)
+    Ok
+      ({
+        text = plan.updated
+        index = acc.index + 1
+        total_replacements = acc.total_replacements + plan.replacements
+        snippets
+        omitted
+      })
+
+/// Applies one or more edits atomically in memory, returning the updated text,
+/// human-readable summary label, and compact diff snippet.
+plan_edits : String -> List EditOp -> Result String MultiEditPlan
+let plan_edits original ops =
+  match (List.length ops, List.get 0 ops) with
+  | (1, Some op) ->
+    plan_edit original op.old_text op.new_text op.replace_all
+    |> Result.map (fun plan ->
+      ({
+        updated = plan.updated
+        label = plan.label
+        snippet = format_edit_snippet op.old_text op.new_text
+      })
+    )
+  | _ ->
+    let initial : MultiEditAcc = {
+      text = original
+      index = 1
+      total_replacements = 0
+      snippets = []
+      omitted = 0
+    }
+    List.fold_left
+      (fun acc_res op -> Result.bind (apply_multi_edit_step _ op) acc_res)
+      (Ok initial)
+      ops
+    |> Result.map (fun done ->
+      let num_edits = List.length ops
+      let label =
+        if done.total_replacements == num_edits then
+          "\{num_edits} edits"
+        else
+          "\{num_edits} edits, \{done.total_replacements} replacements"
+      let base_snippet = String.join "\n---\n" done.snippets
+      let snippet =
+        if done.omitted > 0 then
+          "\{base_snippet}\n... (\{done.omitted} more edits)"
+        else
+          base_snippet
+      ({ updated = done.text; label; snippet })
+    )
+
+/// Parses normalized edit tool arguments (`old`/`new` or `edits`) and plans
+/// all replacements against `original`.
+plan_edit_args : String -> List (String, String) -> Result String MultiEditPlan
+let plan_edit_args original args = do {
+  ops <- parse_edit_ops args
+  plan_edits original ops
+}
+
 edit_tool :
   String -> List (String, String) ->{FileSystem.FileSystem, Async, Path.Path} Result String String
 let edit_tool ws args =
-  let request : EditRequest = {
-    raw_path = arg_of "path" args
-    old_text = arg_of "old" args
-    new_text = arg_of "new" args
-    replace_all = parse_bool_arg (arg_of "replace_all" args)
-  }
-  with_resolved ws request.raw_path (edit_resolved request)
-
-edit_resolved : EditRequest -> String ->{FileSystem.FileSystem, Async} Result String String
-let edit_resolved request path =
-  if request.old_text == "" then
-    Err "old text must not be empty"
-  else if request.old_text == request.new_text then
-    Err "old and new text are identical"
-  else
-    edit_read_file request path
+  let raw_path = arg_of "path" args
+  match parse_edit_ops args with
+  | Err message -> Err message
+  | Ok ops -> with_resolved ws raw_path (edit_read_file ({ raw_path; ops }))
 
 edit_read_file : EditRequest -> String ->{FileSystem.FileSystem, Async} Result String String
 let edit_read_file request path =
@@ -483,43 +830,13 @@ let edit_decoded request path bytes =
     | None -> Err "binary file (\{List.length bytes} bytes), cannot edit as text"
     | Some original -> edit_body path request original
 
-type alias EditPlan = { updated : String; label : String }
-
-/// Pure edit planning over already-decoded text: the replacement payload and
-/// the human-readable label, without touching the filesystem.
-plan_edit : String -> String -> String -> Bool -> Result String EditPlan
-let plan_edit original old_text new_text replace_all =
-  let count = count_occurrences old_text original
-  if count == 0 then
-    Err "target text not found in file"
-  else if count > 1 && not replace_all then
-    Err
-      "target text matched \{count} times; provide more surrounding context or pass replace_all=true"
-  else
-    let first_pos = Option.with_default 0 (String.index_of old_text original)
-    let line_num = List.length (String.split "\n" (String.slice 0 first_pos original))
-    let updated =
-      if replace_all then
-        String.replace_all old_text new_text original
-      else
-        replace_first old_text new_text original
-    let label =
-      if replace_all && count > 1 then
-        "\{count} replacements (first at line \{line_num})"
-      else
-        "1 replacement at line \{line_num}"
-    Ok ({ updated; label })
-
 edit_body : String -> EditRequest -> String ->{FileSystem.FileSystem, Async} Result String String
 let edit_body path request original =
-  match plan_edit original request.old_text request.new_text request.replace_all with
+  match plan_edits original request.ops with
   | Err message -> Err message
   | Ok plan ->
     write_text path plan.updated
-    |> Result.bind (fun _ ->
-      Ok
-        "edited \{request.raw_path} (\{plan.label})\n\{format_edit_snippet request.old_text request.new_text}"
-    )
+    |> Result.bind (fun _ -> Ok "edited \{request.raw_path} (\{plan.label})\n\{plan.snippet}")
 
 glob_skipped_dirs : List String
 let glob_skipped_dirs = [".git", "node_modules", ".flick", "dist"]
@@ -579,11 +896,13 @@ let resolve_workspace_paths ws raw_paths =
     Ok [ws]
   else
     List.fold_effect
-      (fun acc raw -> do {
-        roots <- acc
-        resolved <- Fs.resolve_workspace_path ws raw
-        Ok (List.append roots [resolved])
-      })
+      (fun acc raw ->
+        match acc with
+        | Err err -> Err err
+        | Ok roots ->
+          let resolved_res = Fs.resolve_workspace_path ws raw
+          Result.map (List.append roots [_]) resolved_res
+      )
       (Ok [])
       raw_paths
 

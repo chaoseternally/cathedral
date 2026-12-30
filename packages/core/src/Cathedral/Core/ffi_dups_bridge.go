@@ -149,6 +149,29 @@ func callEditTextDups(original, oldText, newText string, replaceAll bool) (dupsE
 	return dupsEditOutcome{Updated: parsed.Updated, Snippet: parsed.Value, Label: parsed.Label}, nil
 }
 
+func callEditArgsDups(original string, args map[string]string) (dupsEditOutcome, error) {
+	encoded, err := json.Marshal(args)
+	if err != nil {
+		return dupsEditOutcome{}, err
+	}
+	raw := F_Cathedral_Core_DupsBridge__edit_args_json(
+		flickBridgeFiber(),
+		original,
+		string(encoded),
+	)
+	var parsed struct {
+		dupsCallResult
+		Label string `json:"label"`
+	}
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		return dupsEditOutcome{}, err
+	}
+	if !parsed.OK {
+		return dupsEditOutcome{}, errors.New(parsed.Error)
+	}
+	return dupsEditOutcome{Updated: parsed.Updated, Snippet: parsed.Value, Label: parsed.Label}, nil
+}
+
 func callLoadSkillContentDups(home, workspace, name string) (string, error) {
 	res, err := parseDupsResult(F_Cathedral_Core_DupsBridge__load_skill_content_json(
 		flickBridgeFiber(),
