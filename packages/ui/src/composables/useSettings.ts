@@ -557,10 +557,60 @@ export function useSettings(deps: SettingsDeps) {
     providerStatusMsg.value = `${t('secret')} ${id} ${t('removedSecret')}`;
   }
 
+  const codexLoginUrl = ref('');
+  const codexLoginBusy = ref(false);
+  const codexLoginError = ref('');
+  let codexFlow = '';
+
+  async function cancelCodexOAuth() {
+    if (!codexFlow) return;
+    try {
+      await api.codexOAuth('cancel', codexFlow);
+    } catch (err) {
+      codexLoginError.value = errorMessage(err);
+    }
+  }
+
   async function startCodexOAuth() {
-    const res = await api.codexOAuthStart();
-    window.open(res.auth_url, '_blank', 'noopener,noreferrer');
-    providerStatusMsg.value = t('oauthPKCEWindowOpenedPasteThe');
+    if (codexLoginBusy.value) return;
+    codexLoginBusy.value = true;
+    codexLoginError.value = '';
+    providerStatusMsg.value = '';
+    // Open synchronously under the user gesture. Keep a link if popups are blocked.
+    const popup = window.open('about:blank', '_blank');
+    let navigated = false;
+    if (popup) popup.opener = null;
+    try {
+      const start = await api.codexOAuth('start');
+      if (!start.auth_url || !start.flow_id) throw new Error(start.message || t('codexLoginFailed'));
+      codexFlow = start.flow_id;
+      codexLoginUrl.value = start.auth_url;
+      if (popup && !popup.closed) {
+        popup.location.replace(start.auth_url);
+        navigated = true;
+      }
+      for (;;) {
+        await new Promise(resolve => setTimeout(resolve, 1200));
+        const result = await api.codexOAuth('status', codexFlow);
+        if (result.status === 'pending' || result.status === 'verifying') continue;
+        codexLoginUrl.value = '';
+        codexFlow = '';
+        if (result.status === 'cancelled') return;
+        if (result.status !== 'connected') throw new Error(result.message || t('codexLoginFailed'));
+        applyProviders((await api.providers()).providers);
+        await refreshModels(true);
+        providerStatusMsg.value = t('codexConnected');
+        return;
+      }
+    } catch (err) {
+      if (codexFlow) await cancelCodexOAuth();
+      codexLoginError.value = errorMessage(err);
+    } finally {
+      if (!navigated && popup && !popup.closed) popup.close();
+      codexFlow = '';
+      codexLoginUrl.value = '';
+      codexLoginBusy.value = false;
+    }
   }
 
   async function checkAcpAuth(providerId: string, force = false): Promise<AcpAuthInfo> {
@@ -811,6 +861,10 @@ export function useSettings(deps: SettingsDeps) {
     saveCodex,
     disconnectProvider,
     startCodexOAuth,
+    cancelCodexOAuth,
+    codexLoginUrl,
+    codexLoginBusy,
+    codexLoginError,
     checkAcpAuth,
     saveAcpLaunch,
     applyAcpContext,

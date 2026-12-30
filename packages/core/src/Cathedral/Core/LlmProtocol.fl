@@ -1016,6 +1016,11 @@ let build_responses_request_json input_json =
     ("input", json_array input),
   ]
   let pairs =
+    if field_string "provider" fields == "openai-codex" then
+      List.append pairs [("store", "false")]
+    else
+      pairs
+  let pairs =
     if instructions != "" then
       List.append pairs [("instructions", JsonObject.quote instructions)]
     else

@@ -37,6 +37,12 @@ func (d *cathedralDaemon) withCredentials(spec pluginLLMProviderSpec) pluginLLMP
 	if d.store != nil {
 		settings, _ = d.store.getSettings()
 	}
+	if b.KeySetting == "codex_access_token" && strings.TrimSpace(os.Getenv(b.KeyEnv)) == "" && settings[codexVaultKey] != "" {
+		spec.BaseURL = codexResource
+		spec.Configured = true
+		spec.chatGPT = true
+		return spec
+	}
 	spec.BaseURL = firstNonEmpty(os.Getenv(b.BaseEnv), settings[b.BaseSetting], b.BaseURL)
 	if spec.BaseURL == "https://api.opencode.ai/v1" && b.KeyEnv == "OPENCODE_GO_API_KEY" {
 		spec.BaseURL = b.BaseURL

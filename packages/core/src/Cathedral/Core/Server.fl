@@ -363,8 +363,8 @@ let provider_route request segments =
   match segments with
   | ["", "api", "providers"] -> ProvidersApi.handle_live request
   | ["", "api", "providers", "usage"] -> ProvidersUsageApi.handle_live request
-  | ["", "api", "providers", "codex", "oauth", "start"] ->
-    ProvidersApi.handle_codex_oauth_start_live request
+  | ["", "api", "providers", "codex", "oauth", action] ->
+    ProvidersApi.handle_codex_oauth_live request action
   | ["", "api", "providers", "acp-auth"] -> ProvidersApi.handle_acp_auth_live request
   | ["", "api", "providers", "acp-launch"] -> ProvidersApi.handle_acp_launch_live request
   | ["", "api", "providers", provider_id, "secret"] ->

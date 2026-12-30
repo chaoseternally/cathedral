@@ -92,7 +92,10 @@ export const api = {
     jsonFetch<ProvidersUsageResponse>(refresh ? '/api/providers/usage?refresh=1' : '/api/providers/usage'),
   clearProviderSecret: (providerId: string) =>
     jsonFetch<{ cleared: string }>(`/api/providers/${encodeURIComponent(providerId)}/secret`, { method: 'DELETE' }),
-  codexOAuthStart: () => jsonFetch<{ auth_url: string }>('/api/providers/codex/oauth/start', { method: 'POST' }),
+  codexOAuth: (action: 'start' | 'status' | 'cancel', id = '') =>
+    jsonFetch<{ status: string; auth_url?: string; flow_id?: string; message?: string }>(
+      `/api/providers/codex/oauth/${action}?id=${encodeURIComponent(id)}`, { method: 'POST' },
+    ),
   acpAuthCheck: (provider: string, refresh = false) =>
     jsonFetch<AcpAuthInfo>(
       `/api/providers/acp-auth?provider=${encodeURIComponent(provider)}${refresh ? '&refresh=1' : ''}`,

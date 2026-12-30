@@ -90,6 +90,9 @@ foreign effect is_fake from "./ffi_daemon.go" "ffiIsFake"
 /// Attachment files are Flick functions over the std `FileSystem` service
 /// (`Cathedral.Core.Storage.Attachments`); there is no FFI primitive left.
 
+codex_oauth : Daemon -> String -> String ->{IO} String
+foreign effect codex_oauth from "./ffi_codex_oauth.go" "ffiCodexOAuth"
+
 invalidate_model_cache : Daemon ->{IO} Unit
 foreign effect invalidate_model_cache from "./ffi_misc.go" "ffiInvalidateModelCache"
 

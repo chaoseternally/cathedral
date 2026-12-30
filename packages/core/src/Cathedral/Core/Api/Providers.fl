@@ -4,13 +4,11 @@ module Cathedral.Core.Api.Providers exposing (
   handle_secret_live,
   handle_acp_launch_live,
   handle_acp_auth_live,
-  handle_codex_oauth_start_live,
+  handle_codex_oauth_live,
   handle_live,
 )
 
 import Cathedral.Core.ProviderPlugins as ProviderPlugins
-import Bytes
-import Crypto
 import FileSystem
 import Host
 import Path
@@ -52,9 +50,6 @@ type alias ProvidersBody = {
 } deriving Schema
 
 type alias ClearedBody = { cleared : String }
-  deriving Schema
-
-type alias AuthBody = { auth_url : String }
   deriving Schema
 
 type alias AcpProviderRowData = {
@@ -155,6 +150,10 @@ let builtin_row spec =
       Providers.secret_source
         (Host.Environment.env spec.key_env)
         (SettingsStore.get_option spec.key_setting)
+    let managed =
+      spec.id == "openai-codex"
+        && source != "env"
+        && Option.with_default "" (SettingsStore.get_option "codex_oauth_token") != ""
     let base =
       Config.first_non_empty [
         Host.Environment.env spec.base_env,
@@ -165,10 +164,16 @@ let builtin_row spec =
       id = spec.id
       name = spec.name
       subtitle = spec.subtitle
-      configured = source != "none"
-      source
-      masked_hint = hint
-      base_url = if base == "https://api.opencode.ai/v1" then spec.base_url else base
+      configured = managed || source != "none"
+      source = if managed then "vault" else source
+      masked_hint = if managed then "" else hint
+      base_url =
+        if managed then
+          spec.base_url
+        else if base == "https://api.opencode.ai/v1" then
+          spec.base_url
+        else
+          base
       auth_state = "unknown"
       auth_hint = ""
       launch_command = ""
@@ -217,23 +222,16 @@ let handle_live _ =
     ProvidersBody.schema
     ({ fake_llm = fake; encrypted = true; providers = all })
 
-handle_codex_oauth_start_live :
-  Contract.HttpRequest ->{Crypto.Crypto, Db.Db, Db.SecretBox, Async} Option Contract.HttpResponse
-let handle_codex_oauth_start_live request =
-  match request.method with
-  | "POST" ->
-    try
-      let verifier = Bytes.to_base64url (Crypto.random_bytes 32)
-      let challenge = Bytes.to_base64url (Crypto.digest Crypto.Sha256 (Bytes.from_string verifier))
-      let _ = SettingsStore.set "codex_pkce_verifier" verifier
-      let auth_url =
-        "https://auth.openai.com/oauth/authorize?code_challenge="
-          ++ challenge
-          ++ "&code_challenge_method=S256&response_type=code&scope=openid+profile+email+offline_access"
-      Http.json_response 200 AuthBody.schema ({ auth_url })
-    with
-    | Crypto.CryptoError message -> Http.error_response 500 message
-  | _ -> Http.method_not_allowed
+handle_codex_oauth_live :
+  Contract.HttpRequest -> String ->{WorkspaceHost.WorkspaceHost} Option Contract.HttpResponse
+let handle_codex_oauth_live request action =
+  if request.method != "POST" then
+    Http.method_not_allowed
+  else if action == "start" || action == "status" || action == "cancel" then
+    let id = Option.with_default "" (Http.param "id" (Http.pairs request.query_pairs))
+    Http.raw_json_response 200 (WorkspaceHost.WorkspaceHost.codex_oauth action id)
+  else
+    Http.error_response 404 "unknown OAuth action"
 
 type alias AcpAuthBody = {
   provider : String
@@ -334,8 +332,8 @@ let clear_secret id =
     let _ = WorkspaceHost.WorkspaceHost.invalidate_model_cache ()
     Http.json_response 200 ClearedBody.schema ({ cleared = id })
   | "openai-codex" ->
-    let _ = SettingsStore.delete "codex_access_token"
-    let _ = SettingsStore.delete "codex_refresh_token"
-    let _ = WorkspaceHost.WorkspaceHost.invalidate_model_cache ()
-    Http.json_response 200 ClearedBody.schema ({ cleared = id })
+    if WorkspaceHost.WorkspaceHost.codex_oauth "disconnect" "" == "" then
+      Http.error_response 500 "Could not clear ChatGPT credentials"
+    else
+      Http.json_response 200 ClearedBody.schema ({ cleared = id })
   | _ -> Http.error_response 400 "unknown provider"

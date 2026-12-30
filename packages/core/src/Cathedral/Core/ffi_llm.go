@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -670,7 +671,7 @@ func (d *cathedralDaemon) streamOpenAICompatStepWith(
 	if onToolArgs == nil {
 		onToolArgs = func(string) {}
 	}
-	if d.modelUsesResponsesAPI(ctx, provider, model) {
+	if spec.chatGPT || d.modelUsesResponsesAPI(ctx, provider, model) {
 		return d.streamOpenAIResponsesStepWith(
 			ctx, sessionID, spec, model, thinking, msgs, toolPayload, includeTools,
 			onUsage, onThinking, onDelta, onToolArgs,
@@ -755,6 +756,24 @@ func (d *cathedralDaemon) streamOpenAICompatStepWith(
 	return stepThought.String(), stepContent.String(), toolCalls, nil
 }
 
+// A headless run has one logical thread and window per Cathedral session.
+// Derive distinct, stable UUIDv8 values without keeping a global session map.
+func codexRoutingID(kind, session string) string {
+	id := sha256.Sum256([]byte("cathedral/codex/" + kind + "/" + session))
+	id[6] = id[6]&0x0f | 0x80
+	id[8] = id[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:16])
+}
+
+func setCodexRouting(headers http.Header, provider, session string) {
+	if provider != "openai-codex" || session == "" {
+		return
+	}
+	headers.Set("session-id", session)
+	headers.Set("thread-id", codexRoutingID("thread", session))
+	headers.Set("x-codex-window-id", codexRoutingID("window", session))
+}
+
 // streamOpenAIResponsesStepWith speaks the OpenAI Responses API (/responses)
 // for models that declare recommended_api: "responses" (e.g. subq-savant,
 // gpt-5/6, grok on OpenCode Go) so tool results go as function_call_output
@@ -801,13 +820,14 @@ func (d *cathedralDaemon) streamOpenAIResponsesStepWith(
 	}
 	req.Header.Set("Content-Type", "application/json")
 	spec.applyHeaders(req)
+	setCodexRouting(req.Header, provider, sessionID)
 	req.Header.Set("User-Agent", "cathedral/0.2.0")
 	if provider == "opencode-go" {
 		sid := firstNonEmpty(sessionID, newID("ses"))
 		req.Header.Set("x-opencode-session", sid)
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := d.providerHTTP(req, spec)
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -1342,7 +1362,7 @@ func (d *cathedralDaemon) fetchOpenAICompatModels(ctx context.Context, spec *plu
 	}
 	spec.applyHeaders(req)
 	req.Header.Set("User-Agent", "cathedral/0.2.0")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := d.providerHTTP(req, spec)
 	if err != nil {
 		return nil, err
 	}
@@ -1358,6 +1378,9 @@ func (d *cathedralDaemon) fetchOpenAICompatModels(ctx context.Context, spec *plu
 	var probe map[string]json.RawMessage
 	if err := json.Unmarshal(rawBody, &probe); err != nil {
 		return nil, err
+	}
+	if spec.chatGPT && probe["models"] != nil {
+		return chatGPTModels(rawBody)
 	}
 	modelsRaw := F_Cathedral_Core_LlmProtocol__parse_models_response_json(flickBridgeFiber(), provider, string(rawBody))
 	var wires []llmModelWire

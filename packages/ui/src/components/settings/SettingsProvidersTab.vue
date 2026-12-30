@@ -24,6 +24,10 @@ const {
   saveCodex,
   disconnectProvider,
   startCodexOAuth,
+  cancelCodexOAuth,
+  codexLoginUrl,
+  codexLoginBusy,
+  codexLoginError,
 } = workspace;
 
 const modelErrorEntries = computed(() => Object.entries(modelErrors.value));
@@ -242,24 +246,24 @@ function usageWindowOptions(usage: ProviderUsageStatus): CatSelectOption[] {
         </div>
 
         <div v-else-if="provider.id === 'openai-codex'" class="field-grid">
-          <CatInput
-            v-model="codexToken"
-            type="password"
-            label="OAuth Access Token"
-            size="sm"
-            :placeholder="
-              provider.configured
-                ? t('tokenSaved') + provider.masked_hint + t('enterAReplacement')
-                : t('pasteOAuthAccessToken')
-            "
-          />
+          <div v-if="codexLoginError" role="alert" class="codex-error">{{ codexLoginError }}</div>
           <div class="card-actions">
-            <CatButton variant="secondary" size="sm" @click="startCodexOAuth">{{ t('signInViaOAuthPKCE') }}</CatButton>
-            <CatButton variant="primary" size="sm" @click="saveCodex">{{ t('saveToken') }}</CatButton>
-            <CatButton v-if="provider.source === 'vault'" variant="danger" size="sm" @click="disconnectProvider('openai-codex')">
-              {{ t('disconnect') }}
-            </CatButton>
+            <template v-if="codexLoginUrl">
+              <a :href="codexLoginUrl" target="_blank" rel="noopener noreferrer">{{ t('codexContinue') }}</a>
+              <CatButton variant="ghost" size="sm" @click="cancelCodexOAuth">{{ t('cancel') }}</CatButton>
+            </template>
+            <template v-else>
+              <CatButton v-if="provider.source !== 'env'" variant="primary" size="sm"
+                :loading="codexLoginBusy" @click="startCodexOAuth">{{ t('signInViaOAuthPKCE') }}</CatButton>
+              <CatButton v-if="provider.source === 'vault'" variant="danger" size="sm"
+                :disabled="codexLoginBusy" @click="disconnectProvider('openai-codex')">{{ t('disconnect') }}</CatButton>
+            </template>
           </div>
+          <details v-if="!codexLoginBusy && provider.source !== 'env' && (!provider.configured || provider.masked_hint)">
+            <summary>{{ t('pasteOAuthAccessToken') }}</summary>
+            <CatInput v-model="codexToken" type="password" label="OAuth Access Token" size="sm" />
+            <CatButton variant="secondary" size="sm" :disabled="!codexToken.trim()" @click="saveCodex">{{ t('saveToken') }}</CatButton>
+          </details>
         </div>
 
         <div v-else-if="isAcpProvider(provider)" class="field-grid">
@@ -381,6 +385,7 @@ function usageWindowOptions(usage: ProviderUsageStatus): CatSelectOption[] {
 </template>
 
 <style scoped>
+.codex-error { color: var(--ds-err); }
 .settings-status-ok {
   font-size: var(--ds-text-sm);
   color: var(--ds-ok);

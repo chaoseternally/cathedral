@@ -43,6 +43,7 @@ service WorkspaceHost =
     String
   checkpoint_delete_refs : String -> String ->{Host.Process, Async} Bool
   warm_models : Unit ->{Async} Unit
+  codex_oauth : String -> String -> String
   invalidate_model_cache : Unit -> Unit
   plugin_providers : Unit -> String
   set_plugin_providers : String -> Unit
@@ -84,6 +85,7 @@ let live daemon =
       | CheckpointsGit.CheckpointsGitError msg -> Fail.fail (WorkspaceHostError msg)
     checkpoint_delete_refs = CheckpointsGit.delete_refs
     warm_models = fun () -> Ffi.warm_models daemon
+    codex_oauth = Ffi.codex_oauth daemon
     invalidate_model_cache = fun () -> Ffi.invalidate_model_cache daemon
     plugin_providers = fun () -> Ffi.plugin_providers daemon
     set_plugin_providers = Ffi.set_plugin_providers daemon

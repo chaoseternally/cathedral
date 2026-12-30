@@ -108,6 +108,7 @@ func subagentRuntimeOf(ctx context.Context) *subagentRuntime {
 }
 
 type cathedralDaemon struct {
+	codexAuth    codexAuth
 	pluginAgents pluginAgentRegistry
 
 	store *sqliteStore
@@ -1379,7 +1380,7 @@ func (d *cathedralDaemon) summarizeWithProvider(ctx context.Context, provider, m
 		return strings.TrimSpace(content), nil
 	}
 
-	if d.modelUsesResponsesAPI(sumCtx, provider, model) {
+	if spec.chatGPT || d.modelUsesResponsesAPI(sumCtx, provider, model) {
 		msgs := []openAIChatMsg{
 			{Role: "system", Content: compactionInstructions},
 			{Role: "user", Content: prompt},

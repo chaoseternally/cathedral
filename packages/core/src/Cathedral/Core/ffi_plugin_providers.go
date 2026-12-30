@@ -53,6 +53,7 @@ type builtinProvider struct {
 }
 
 type pluginLLMProviderSpec struct {
+	chatGPT    bool
 	builtin    *builtinProvider
 	ID         string                    `json:"id"`
 	Name       string                    `json:"name"`
