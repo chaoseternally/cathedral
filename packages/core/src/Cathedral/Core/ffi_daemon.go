@@ -110,6 +110,7 @@ func subagentRuntimeOf(ctx context.Context) *subagentRuntime {
 }
 
 type cathedralDaemon struct {
+	shells       shellSessions
 	codexAuth    codexAuth
 	pluginAgents pluginAgentRegistry
 
@@ -826,7 +827,7 @@ func shellTimeoutSeconds(raw string) int {
 // daemonShellBwrapArgs builds the runtime-only bwrap mount set for the daemon
 // shell tool. Never bind the host root: only runtime directories, minimal /etc
 // plumbing and the session workspace are mounted.
-func daemonShellBwrapArgs(wsRoot string, pol policyProfile, cmdStr string) []string {
+func daemonShellBwrapArgs(wsRoot string, pol policyProfile, cmdStr, sessionDir string) []string {
 	bwrapArgs := []string{
 		"--die-with-parent",
 		"--unshare-pid",
@@ -834,7 +835,11 @@ func daemonShellBwrapArgs(wsRoot string, pol policyProfile, cmdStr string) []str
 		"--unshare-uts",
 		"--dev", "/dev",
 		"--proc", "/proc",
-		"--tmpfs", "/tmp",
+		"--bind", filepath.Join(sessionDir, "tmp"), "/tmp",
+		"--bind", filepath.Join(sessionDir, "home"), shellSandboxHome,
+	}
+	if pol.Net != "allow" {
+		bwrapArgs = append(bwrapArgs, "--unshare-net")
 	}
 	for _, p := range []string{"/nix/store", "/usr", "/bin", "/sbin", "/lib", "/lib64"} {
 		if info, err := os.Stat(p); err == nil && info.IsDir() {
@@ -892,17 +897,31 @@ func (d *cathedralDaemon) runShellTool(ctx context.Context, sessionID, callID, w
 
 	pol := d.activePolicyProfile()
 	var cmd *exec.Cmd
+	home := wsRoot
 	if pol.UseBwrap {
 		bwrapBin, bErr := exec.LookPath("bwrap")
 		if bErr != nil {
 			return "", &scopedPathError{Code: "SANDBOX_UNAVAILABLE", Message: "bwrap is required for shell sandbox"}
 		}
-		cmd = exec.CommandContext(runCtx, bwrapBin, daemonShellBwrapArgs(wsRoot, pol, cmdStr)...)
+		resolved, err := filepath.EvalSymlinks(wsRoot)
+		if err != nil {
+			return "", err
+		}
+		if shellWorkspaceOverlaps(d.shells.root, resolved) || shellWorkspaceOverlaps(shellSandboxHome, resolved) {
+			return "", errors.New("workspace overlaps private shell storage")
+		}
+		dir, release, err := d.shells.acquire(sessionID)
+		if err != nil {
+			return "", err
+		}
+		defer release()
+		home = shellSandboxHome
+		cmd = exec.CommandContext(runCtx, bwrapBin, daemonShellBwrapArgs(resolved, pol, cmdStr, dir)...)
 	} else {
 		cmd = exec.CommandContext(runCtx, "bash", "-c", cmdStr)
 		cmd.Dir = wsRoot
 	}
-	cmd.Env = daemonShellEnv(wsRoot)
+	cmd.Env = daemonShellEnv(home)
 
 	stream := &shellStreamWriter{daemon: d, sessionID: sessionID, callID: callID}
 	// Kill the whole process group on timeout/cancel; otherwise a background
@@ -1904,6 +1923,7 @@ func (d *cathedralDaemon) runSubagentNotificationTurn(ctx context.Context, turn 
 	defer func() {
 		turn.cancel()
 		d.turnsMu.Lock()
+		d.shells.finished(sessionID, time.Now())
 		if d.activeTurns[sessionID] == turn {
 			delete(d.activeTurns, sessionID)
 		}
@@ -2163,6 +2183,7 @@ func ffiCreateDaemon(_ *flickrt.Fiber, storeVal, staticVal, workspaceVal, fakeVa
 	// A persisted catalog is served as-is (probe-free); only a machine that
 	// never cached one pays for the first probe.
 	d.installPersistedModelCatalog()
+	d.startShellSessions(store.dbPath)
 	d.startACPLifecycle()
 	d.startIdleCompactionLoop()
 	return putHandle(d)

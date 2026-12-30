@@ -17,6 +17,7 @@ let error_message failure =
 service SessionHost =
   begin_turn : String -> String -> Unit
   end_turn : String -> String -> Unit
+  drop_shell_session : String -> Unit
   turn_cancelled : String -> Bool
   cancel_turn : String -> Bool -> Bool -> Bool
   turn_steered : String -> Bool
@@ -110,6 +111,7 @@ let live daemon =
   Layer.succeed SessionHost {
     begin_turn = Ffi.begin_turn daemon
     end_turn = Ffi.end_turn daemon
+    drop_shell_session = Ffi.drop_shell_session daemon
     turn_cancelled = Ffi.turn_cancelled daemon
     cancel_turn = Ffi.cancel_turn daemon
     turn_steered = Ffi.turn_steered daemon

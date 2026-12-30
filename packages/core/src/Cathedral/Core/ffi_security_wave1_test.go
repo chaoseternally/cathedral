@@ -36,7 +36,7 @@ func TestDaemonShellPolicyUseBwrapDefaultAndPresence(t *testing.T) {
 func TestDaemonShellBwrapArgsRuntimeOnly(t *testing.T) {
 	ws := t.TempDir()
 	pol := defaultPolicyProfile()
-	args := daemonShellBwrapArgs(ws, pol, "echo hi")
+	args := daemonShellBwrapArgs(ws, pol, "echo hi", t.TempDir())
 	for i := 0; i+2 < len(args); i++ {
 		if args[i] == "--ro-bind" && args[i+1] == "/" && args[i+2] == "/" {
 			t.Fatalf("daemon shell sandbox must never bind the host root: %v", args)
@@ -52,7 +52,7 @@ func TestDaemonShellBwrapArgsRuntimeOnly(t *testing.T) {
 
 	roPol := pol
 	roPol.FsWrite = "deny"
-	roArgs := daemonShellBwrapArgs(ws, roPol, "echo hi")
+	roArgs := daemonShellBwrapArgs(ws, roPol, "echo hi", t.TempDir())
 	roJoined := "\x00" + strings.Join(roArgs, "\x00") + "\x00"
 	if !strings.Contains(roJoined, "\x00--ro-bind\x00"+ws+"\x00"+ws+"\x00") {
 		t.Fatalf("fs_write=deny must mount workspace read-only: %v", roArgs)
@@ -70,6 +70,9 @@ func TestDaemonShellIgnoresNoBwrapArgument(t *testing.T) {
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	d := &cathedralDaemon{workspaceDir: ws}
+	if err := d.shells.load(filepath.Join(t.TempDir(), "sessions")); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := d.runShellTool(context.Background(), "ses", "call", ws, map[string]string{
 		"command":  "echo should-not-run-bare",
 		"no_bwrap": "1",

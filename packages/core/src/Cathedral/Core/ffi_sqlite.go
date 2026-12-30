@@ -352,6 +352,7 @@ type modelInfo struct {
 // ============================================================================
 
 type sqliteStore struct {
+	dbPath string
 	// db is the single writer connection. All mutations and transactions run
 	// through it so writes stay serialized.
 	db *sql.DB
@@ -520,7 +521,7 @@ func newSQLiteStore(dbPath string) (*sqliteStore, error) {
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	_ = os.Chmod(dbPath, 0o600)
-	store := &sqliteStore{db: db, masterKey: masterKey}
+	store := &sqliteStore{db: db, masterKey: masterKey, dbPath: dbPath}
 	if err := store.ensureSessionQueueSchema(); err != nil {
 		_ = db.Close()
 		return nil, err

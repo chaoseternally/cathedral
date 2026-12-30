@@ -466,6 +466,7 @@ func (d *cathedralDaemon) endTurnByID(sessionID, messageID string) {
 	d.turnsMu.Lock()
 	turn := d.activeTurnsByID[messageID]
 	if turn != nil {
+		d.shells.finished(sessionID, time.Now())
 		delete(d.activeTurnsByID, messageID)
 	}
 	if current := d.activeTurns[sessionID]; current != nil && current.id == messageID {

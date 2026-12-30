@@ -269,23 +269,28 @@ things.
 
 ### Shell tool sandbox
 
-When **Use bwrap for shell** is on in the policy (default on) **and**
-`bwrap` is on `PATH`, the `shell` tool runs as:
+With **Use bwrap for shell** enabled (the default), each native `shell`
+call runs a fresh `bash -c` inside `bwrap`. If `bwrap` is unavailable,
+the call fails with `SANDBOX_UNAVAILABLE` rather than running unisolated.
 
-- the whole filesystem bind-mounted **read-only**,
-- the session workspace bind-mounted **writable** — read-only instead if
-  `fs_write` is `deny` (and workspace not mounted at writable level at all
-  if both read and write are denied),
-- a fresh tmpfs at `/tmp`, working directory set to the workspace.
-
-So a sandboxed command can read the machine but can only write inside the
-workspace (and `/tmp`). Two honest limits:
-
-- **Network is not isolated.** This wrapping does not unshare the network
-  namespace. The `net` policy level governs `web_fetch`; a permitted
-  `shell` command can still reach the network. Set `shell` to `ask`/`deny`
-  if you need the command itself gated.
-- **If `bwrap` is missing or switched off**, the tool falls back to a plain
+- Only runtime directories and selected `/etc` paths are mounted read-only,
+  not the host root or the user's entire home. PID, IPC and UTS namespaces
+  are separate. Each call starts a new process; shell variables and changes
+  to the current directory do not carry over.
+- The workspace is mounted writable unless `fs_write` is `deny`. In that
+  case it is read-only if reading is permitted, otherwise it is absent
+  and the command starts in `/tmp`. A writable mount also permits reading.
+  The shell approval gates the command, not each file it touches.
+- Each chat gets its own writable `/tmp` and `HOME` (`/cathedral-home`)
+  under the daemon's user cache. They survive between commands and daemon
+  restarts. The idle sweep runs at startup and every 30 seconds. It removes
+  them after 15 minutes from the last turn end (including turns without
+  tools), skipping busy sessions. Deleting a chat requests cleanup as soon
+  as its last running shell exits. Workspace files are not part of cleanup.
+- Only `net: allow` shares the host network. Both `deny` and `ask` use
+  a separate network namespace; shell cannot prompt for individual network
+  operations. This is independent of the approval for running the command.
+- **If the sandbox is explicitly switched off**, the tool runs a plain
   `bash -c` in the workspace directory: policy and approvals still apply,
   but there is no filesystem isolation, and a command can write outside the
   workspace as your OS user.
