@@ -285,12 +285,26 @@ let read_text_bytes action path =
   | Err failure -> Err (Fs.platform_error_text failure)
   | Ok bytes -> bytes
 
+sandbox_mounts_of : String -> List (String, String)
+let sandbox_mounts_of dir =
+  let trimmed = String.trim dir
+  if trimmed == "" then [] else [("/tmp", "\{trimmed}/tmp"), ("/cathedral-home", "\{trimmed}/home")]
+
+with_resolved_mounts :
+  String ->
+  List (String, String) ->
+  String ->
+  (String ->{FileSystem.FileSystem, Async, Path.Path} Result String String) ->{FileSystem.FileSystem, Async, Path.Path}
+  Result String String
+let with_resolved_mounts ws mounts raw_path body =
+  Fs.resolve_workspace_path_with_mounts ws mounts raw_path |> Http.bind_eff body
+
 with_resolved :
   String ->
   String ->
   (String ->{FileSystem.FileSystem, Async, Path.Path} Result String String) ->{FileSystem.FileSystem, Async, Path.Path}
   Result String String
-let with_resolved ws raw_path body = Fs.resolve_workspace_path ws raw_path |> Http.bind_eff body
+let with_resolved ws raw_path body = with_resolved_mounts ws [] raw_path body
 
 write_text : String -> String ->{FileSystem.FileSystem, Async} Result String Unit
 let write_text path content =
@@ -359,9 +373,17 @@ let read_window text offset limit =
           ""
       trim_trailing_newlines (acc.text ++ trailer)
 
+read_tool_in :
+  String ->
+  List (String, String) ->
+  List (String, String) ->{FileSystem.FileSystem, Async, Path.Path}
+  Result String String
+let read_tool_in ws mounts args =
+  with_resolved_mounts ws mounts (arg_of "path" args) (read_stat args)
+
 read_tool :
   String -> List (String, String) ->{FileSystem.FileSystem, Async, Path.Path} Result String String
-let read_tool ws args = with_resolved ws (arg_of "path" args) (read_stat args)
+let read_tool ws args = read_tool_in ws [] args
 
 read_stat : List (String, String) -> String ->{FileSystem.FileSystem, Async} Result String String
 let read_stat args path =
@@ -403,12 +425,15 @@ let line_count_of content =
         content
     count_occurrences "\n" trimmed + 1
 
-write_tool :
-  String -> List (String, String) ->{FileSystem.FileSystem, Async, Path.Path} Result String String
-let write_tool ws args =
+write_tool_in :
+  String ->
+  List (String, String) ->
+  List (String, String) ->{FileSystem.FileSystem, Async, Path.Path}
+  Result String String
+let write_tool_in ws mounts args =
   let raw_path = arg_of "path" args
   let content = arg_of "content" args
-  with_resolved ws raw_path (fun path ->
+  with_resolved_mounts ws mounts raw_path (fun path ->
     let existed =
       match Fs.attempt (fun () -> FileSystem.stat path) with
       | Ok _ -> true
@@ -422,6 +447,10 @@ let write_tool ws args =
       Ok "\{verb} \{raw_path} (\{line_count_of content} lines, \{Http.byte_length content} bytes)"
     )
   )
+
+write_tool :
+  String -> List (String, String) ->{FileSystem.FileSystem, Async, Path.Path} Result String String
+let write_tool ws args = write_tool_in ws [] args
 
 type alias SnippetAcc = { text : String; stopped : Bool }
 
@@ -808,13 +837,20 @@ let plan_edit_args original args = do {
   plan_edits original ops
 }
 
-edit_tool :
-  String -> List (String, String) ->{FileSystem.FileSystem, Async, Path.Path} Result String String
-let edit_tool ws args =
+edit_tool_in :
+  String ->
+  List (String, String) ->
+  List (String, String) ->{FileSystem.FileSystem, Async, Path.Path}
+  Result String String
+let edit_tool_in ws mounts args =
   let raw_path = arg_of "path" args
   match parse_edit_ops args with
   | Err message -> Err message
-  | Ok ops -> with_resolved ws raw_path (edit_read_file ({ raw_path; ops }))
+  | Ok ops -> with_resolved_mounts ws mounts raw_path (edit_read_file ({ raw_path; ops }))
+
+edit_tool :
+  String -> List (String, String) ->{FileSystem.FileSystem, Async, Path.Path} Result String String
+let edit_tool ws args = edit_tool_in ws [] args
 
 edit_read_file : EditRequest -> String ->{FileSystem.FileSystem, Async} Result String String
 let edit_read_file request path =
@@ -887,11 +923,14 @@ let glob_relative ws hit =
 split_multi_arg : String -> List String
 let split_multi_arg raw = String.split ";" raw |> List.map String.trim |> List.filter (!= "")
 
-/// Resolves one or more workspace-relative paths, defaulting to `[ws]` when
-/// empty. Fails on the first invalid or out-of-workspace path.
-resolve_workspace_paths :
-  String -> List String ->{FileSystem.FileSystem, Async, Path.Path} Result String (List String)
-let resolve_workspace_paths ws raw_paths =
+/// Resolves one or more workspace-relative or sandbox-mounted paths, defaulting
+/// to `[ws]` when empty. Fails on the first invalid or out-of-workspace path.
+resolve_workspace_paths_in :
+  String ->
+  List (String, String) ->
+  List String ->{FileSystem.FileSystem, Async, Path.Path}
+  Result String (List String)
+let resolve_workspace_paths_in ws mounts raw_paths =
   if List.is_empty raw_paths then
     Ok [ws]
   else
@@ -900,11 +939,15 @@ let resolve_workspace_paths ws raw_paths =
         match acc with
         | Err err -> Err err
         | Ok roots ->
-          let resolved_res = Fs.resolve_workspace_path ws raw
+          let resolved_res = Fs.resolve_workspace_path_with_mounts ws mounts raw
           Result.map (List.append roots [_]) resolved_res
       )
       (Ok [])
       raw_paths
+
+resolve_workspace_paths :
+  String -> List String ->{FileSystem.FileSystem, Async, Path.Path} Result String (List String)
+let resolve_workspace_paths ws raw_paths = resolve_workspace_paths_in ws [] raw_paths
 
 join_rel : String -> String -> String
 let join_rel prefix rel = if prefix == "" then rel else "\{prefix}/\{rel}"
@@ -929,9 +972,51 @@ let glob_matches ws pattern =
   | Err _ -> []
   | Ok hits -> List.filter_map (glob_relative ws) hits
 
-glob_matches_in : String -> String -> List String ->{FileSystem.FileSystem, Async} List String
-let glob_matches_in ws root patterns =
-  let prefix = relative_prefix ws root
+mount_display_match : String -> (String, String) -> Option String
+let mount_display_match clean_root (prefix, host_dir) =
+  let clean_host = strip_trailing_slashes host_dir
+  if clean_root == clean_host then
+    Some prefix
+  else
+    match strip_prefix (clean_host ++ "/") clean_root with
+    | Some rel -> Some "\{prefix}/\{rel}"
+    | None -> None
+
+mount_display_prefix : List (String, String) -> String -> Option String
+let mount_display_prefix mounts clean_root =
+  List.filter_map (mount_display_match clean_root) mounts |> List.head
+
+display_prefix : String -> List (String, String) -> String -> String
+let display_prefix ws mounts root =
+  let clean_ws = strip_trailing_slashes ws
+  let clean_root = strip_trailing_slashes root
+  if clean_root == clean_ws then
+    ""
+  else
+    match strip_prefix (clean_ws ++ "/") clean_root with
+    | Some rel -> rel
+    | None -> Option.with_default (relative_prefix ws root) (mount_display_prefix mounts clean_root)
+
+resolve_display_host_path : String -> List (String, String) -> String ->{Path.Path} String
+let resolve_display_host_path ws mounts rel =
+  match
+    List.find (fun (prefix, _) -> rel == prefix || String.starts_with (prefix ++ "/") rel) mounts
+  with
+  | None -> Path.join [ws, rel]
+  | Some (prefix, host_dir) ->
+    if rel == prefix then
+      host_dir
+    else
+      Path.join [host_dir, String.slice (String.length prefix + 1) (String.length rel) rel]
+
+glob_matches_for :
+  String ->
+  List (String, String) ->
+  String ->
+  List String ->{FileSystem.FileSystem, Async}
+  List String
+let glob_matches_for ws mounts root patterns =
+  let prefix = display_prefix ws mounts root
   List.fold_effect
     (fun acc pattern ->
       let hits = glob_matches root pattern
@@ -943,15 +1028,21 @@ let glob_matches_in ws root patterns =
 is_file_entry : String ->{FileSystem.FileSystem, Async} Bool
 let is_file_entry path = Fs.entry_kind path != "dir"
 
-glob_tool :
-  String -> List (String, String) ->{FileSystem.FileSystem, Async, Path.Path} Result String String
-let glob_tool ws args =
+glob_tool_in :
+  String ->
+  List (String, String) ->
+  List (String, String) ->{FileSystem.FileSystem, Async, Path.Path}
+  Result String String
+let glob_tool_in ws mounts args =
   let patterns = split_multi_arg (arg_of "pattern" args)
   let raw_paths = split_multi_arg (arg_of "path" args)
-  resolve_workspace_paths ws raw_paths
+  resolve_workspace_paths_in ws mounts raw_paths
   |> Http.bind_eff (fun roots ->
     let matched =
-      List.fold_effect (fun acc root -> List.append acc (glob_matches_in ws root patterns)) [] roots
+      List.fold_effect
+        (fun acc root -> List.append acc (glob_matches_for ws mounts root patterns))
+        []
+        roots
       |> dedup_strings
     let enumerated =
       match Fs.attempt (fun () -> FileSystem.read_directory true ws) with
@@ -977,11 +1068,20 @@ let glob_tool ws args =
       |> List.sort
     let extras =
       List.fold_effect
-        (fun acc rel -> if is_file_entry (Path.join [ws, rel]) then List.append acc [rel] else acc)
+        (fun acc rel ->
+          if is_file_entry (resolve_display_host_path ws mounts rel) then
+            List.append acc [rel]
+          else
+            acc
+        )
         []
         extras
     Ok (String.join "\n" (List.take 200 (List.append ordered extras)))
   )
+
+glob_tool :
+  String -> List (String, String) ->{FileSystem.FileSystem, Async, Path.Path} Result String String
+let glob_tool ws args = glob_tool_in ws [] args
 
 /// The line matcher of `grep`: a JS regular expression when `regex` is
 /// set (the old Go code used its regexp engine with a `(?i)` prefix; the
@@ -1062,19 +1162,6 @@ let grep_file_hits file matcher accumulated =
           accumulated
           (List.range 0 (List.length lines))
 
-grep_tool :
-  String -> List (String, String) ->{FileSystem.FileSystem, Async, Path.Path} Result String String
-let grep_tool ws args =
-  let query = arg_of "query" args
-  if query == "" then
-    Err "query is required"
-  else
-    line_matcher
-      query
-      (parse_bool_arg (arg_of "regex" args))
-      (parse_bool_arg (arg_of "ignore_case" args))
-    |> Http.bind_eff (grep_search ws args)
-
 dedup_grep_files : List GrepFile -> List GrepFile
 let dedup_grep_files files =
   let (kept, _) =
@@ -1089,25 +1176,50 @@ let dedup_grep_files files =
       files
   kept
 
-grep_search :
+grep_tool_in :
   String ->
+  List (String, String) ->
+  List (String, String) ->{FileSystem.FileSystem, Async, Path.Path}
+  Result String String
+let grep_tool_in ws mounts args =
+  let query = arg_of "query" args
+  if query == "" then
+    Err "query is required"
+  else
+    let use_regex = parse_bool_arg (arg_of "regex" args)
+    let ignore_case = parse_bool_arg (arg_of "ignore_case" args)
+    line_matcher query use_regex ignore_case
+    |> Http.bind_eff (grep_search_in ws mounts args)
+
+grep_tool :
+  String -> List (String, String) ->{FileSystem.FileSystem, Async, Path.Path} Result String String
+let grep_tool ws args = grep_tool_in ws [] args
+
+grep_search_in :
+  String ->
+  List (String, String) ->
   List (String, String) ->
   (String -> Bool) ->{FileSystem.FileSystem, Async, Path.Path}
   Result String String
-let grep_search ws args matcher =
+let grep_search_in ws mounts args matcher =
   let glob_pats = split_multi_arg (arg_of "glob" args)
   let max_hits = parse_positive_int (arg_of "max_results" args) 200 2000
   let raw_paths = split_multi_arg (arg_of "path" args)
-  resolve_workspace_paths ws raw_paths
+  resolve_workspace_paths_in ws mounts raw_paths
   |> Http.bind_eff (fun roots ->
     let matched =
       if List.is_empty glob_pats || List.contains "**/*" glob_pats then
         None
       else
-        Some (HashSet.from_list EqHash.canonical (glob_matches_in ws ws glob_pats))
+        let hits =
+          List.fold_effect
+            (fun acc root -> List.append acc (glob_matches_for ws mounts root glob_pats))
+            []
+            roots
+        Some (HashSet.from_list EqHash.canonical hits)
     let files =
       List.fold_effect
-        (fun acc root -> List.append acc (grep_files root (relative_prefix ws root)))
+        (fun acc root -> List.append acc (grep_files root (display_prefix ws mounts root)))
         []
         roots
       |> dedup_grep_files
@@ -1243,25 +1355,33 @@ let use_skill_tool daemon args =
 /// `web_fetch` was never arg-normalized in Go and is not normalized here.
 /// `use_skill` needs the daemon's skill discovery, so `execute_flick`
 /// routes it to `use_skill_tool` before this function.
+run_tool_in :
+  String ->
+  List (String, String) ->
+  String ->
+  List (String, String) ->{Path.Path, FileSystem.FileSystem, HttpClient.HttpClient, Async}
+  Result String String
+let run_tool_in ws mounts tool args =
+  let normalized = if tool == "web_fetch" then Ok args else normalize_tool_args tool args
+  normalized
+  |> Http.bind_eff (fun norm ->
+    match tool with
+    | "read" -> read_tool_in ws mounts norm
+    | "write" -> write_tool_in ws mounts norm
+    | "edit" -> edit_tool_in ws mounts norm
+    | "glob" -> glob_tool_in ws mounts norm
+    | "grep" -> grep_tool_in ws mounts norm
+    | "web_fetch" -> web_fetch_tool norm
+    | "use_skill" -> Err "use_skill loads through the daemon skill discovery"
+    | _ -> Err "unknown tool: \{tool}"
+  )
+
 run_tool :
   String ->
   String ->
   List (String, String) ->{Path.Path, FileSystem.FileSystem, HttpClient.HttpClient, Async}
   Result String String
-let run_tool ws tool args =
-  let normalized = if tool == "web_fetch" then Ok args else normalize_tool_args tool args
-  normalized
-  |> Http.bind_eff (fun norm ->
-    match tool with
-    | "read" -> read_tool ws norm
-    | "write" -> write_tool ws norm
-    | "edit" -> edit_tool ws norm
-    | "glob" -> glob_tool ws norm
-    | "grep" -> grep_tool ws norm
-    | "web_fetch" -> web_fetch_tool norm
-    | "use_skill" -> Err "use_skill loads through the daemon skill discovery"
-    | _ -> Err "unknown tool: \{tool}"
-  )
+let run_tool ws tool args = run_tool_in ws [] tool args
 
 /// The broadcast/log JSON of the raw arguments, as the old Go
 /// `toolArgsJSON` marshalled the argument map: sorted keys, string
@@ -1381,19 +1501,19 @@ let read_session_tool daemon args =
 /// Routes one call: `use_skill` loads through the daemon's skill
 /// discovery, `read_session` reads another accessible chat, and the workspace
 /// tools run against the explicit root.
-run_call_tool :
+run_call_tool_in :
   Ffi.Daemon ->
   String ->
-  String ->
-  List (String, String) ->{IO, Path.Path, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Db.Db}
+  List (String, String) ->
+  Call ->{IO, Path.Path, FileSystem.FileSystem, HttpClient.HttpClient, Async, Host.Environment, Db.Db}
   Result String String
-let run_call_tool daemon ws tool args =
-  if tool == "use_skill" then
-    use_skill_tool daemon args
-  else if tool == "read_session" then
-    read_session_tool daemon args
+let run_call_tool_in daemon ws mounts call =
+  if call.tool == "use_skill" then
+    use_skill_tool daemon call.args
+  else if call.tool == "read_session" then
+    read_session_tool daemon call.args
   else
-    run_tool ws tool args
+    run_tool_in ws mounts call.tool call.args
 
 execute_flick :
   Call ->{IO, Path.Path, Db.Db, Crypto.Crypto, FileSystem.FileSystem, Host.Clock, HttpClient.HttpClient, Async, Host.Environment, SessionHost.SessionHost}
@@ -1410,7 +1530,8 @@ let execute_flick call =
       arguments
     }
   let ws = workspace_for_session call.daemon call.session_id
-  let result = run_call_tool call.daemon ws call.tool call.args
+  let mounts = sandbox_mounts_of (SessionHost.shell_session_dir call.daemon call.session_id)
+  let result = run_call_tool_in call.daemon ws mounts call
   let duration_ms = Int.truncate (Host.Clock.current_time_millis () - started)
   match result with
   | Ok output -> finish_flick call arguments (Ok output) duration_ms

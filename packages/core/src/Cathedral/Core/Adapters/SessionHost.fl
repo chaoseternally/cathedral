@@ -173,5 +173,8 @@ steer_store : FfiTypes.Daemon -> String -> String -> String ->{IO} String
 let steer_store daemon session_id operation payload =
   Ffi.steer_store daemon session_id operation payload
 
+shell_session_dir : FfiTypes.Daemon -> String ->{IO} String
+let shell_session_dir daemon session_id = Ffi.shell_session_dir daemon session_id
+
 register_agent_lifecycle : (forall r. FfiTypes.Daemon -> (String -> String ->{r} String) ->{r} Unit)
 let register_agent_lifecycle = Ffi.register_agent_lifecycle

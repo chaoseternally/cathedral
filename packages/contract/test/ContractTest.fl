@@ -139,7 +139,14 @@ suite "Cathedral.Contract" {
   test "the default policy keeps its wire shape" {
     expect (json_of Contract.PolicyProfile.schema Contract.default_policy)
       |> to.equal
-        "{\"fs_read\":\"allow\",\"fs_write\":\"ask\",\"mcp\":\"ask\",\"net\":\"deny\",\"shell\":\"ask\",\"subagent\":\"allow\",\"use_bwrap\":true}"
+        "{\"bwrap_net\":false,\"fs_read\":\"allow\",\"fs_write\":\"ask\",\"mcp\":\"ask\",\"net\":\"deny\",\"shell\":\"ask\",\"subagent\":\"allow\",\"use_bwrap\":true}"
+  }
+
+  test "policy profile decodes legacy json without bwrap_net" {
+    let raw =
+      "{\"fs_read\":\"allow\",\"fs_write\":\"allow\",\"shell\":\"allow\",\"net\":\"deny\",\"mcp\":\"ask\",\"subagent\":\"allow\",\"use_bwrap\":true}"
+    expect (decode_codec_of Contract.policy_profile_json raw |> Result.map .bwrap_net)
+    |> to.equal (Ok false)
   }
 
   test "plugin setting fields keep their wire kinds and defaults" {

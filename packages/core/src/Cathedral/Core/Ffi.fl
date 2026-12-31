@@ -226,6 +226,9 @@ foreign effect end_turn from "./ffi_agent.go" "ffiEndTurn"
 drop_shell_session : Daemon -> String ->{IO} Unit
 foreign effect drop_shell_session from "./ffi_shell_sessions.go" "ffiDropShellSession"
 
+shell_session_dir : Daemon -> String ->{IO} String
+foreign effect shell_session_dir from "./ffi_shell_sessions.go" "ffiShellSessionDir"
+
 turn_cancelled : Daemon -> String ->{IO} Bool
 foreign effect turn_cancelled from "./ffi_agent.go" "ffiTurnCancelled"
 

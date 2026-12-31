@@ -343,6 +343,22 @@ func TestResolveScopedPath_IsolationAndSymlinks(t *testing.T) {
 		}
 	}
 
+	// Shell ro_binds are automatically readable (RO only) by scoped file tools.
+	roBindDir := t.TempDir()
+	roBindFile := filepath.Join(roBindDir, "tool.txt")
+	_ = os.WriteFile(roBindFile, []byte("from-bind"), 0o600)
+	if _, err := d.store.upsertPluginScopeGrants(s1.ID, []pluginScopeGrantInput{{
+		Kind: "shell", Mode: "scoped", Config: map[string]any{"ro_binds": []string{roBindDir}, "allow_net": true},
+	}}, "user"); err != nil {
+		t.Fatalf("grant shell ro_binds: %v", err)
+	}
+	if _, kind, pErr := d.resolveScopedPath(s1.ID, roBindFile, "ro"); pErr != nil || kind != "shell_ro_bind" {
+		t.Fatalf("expected shell_ro_bind RO read allowed, got kind=%q err=%v", kind, pErr)
+	}
+	if _, _, pErr := d.resolveScopedPath(s1.ID, roBindFile, "rw"); pErr == nil || !strings.Contains(pErr.Error(), "GRANT_DENIED") {
+		t.Fatalf("expected GRANT_DENIED for RW on shell_ro_bind, got %v", pErr)
+	}
+
 	// Revoked scope fails immediately.
 	if _, rErr := callScopesRPC(t, p, "scopes/revoke", map[string]any{"scope_id": s1.ID}); rErr != nil {
 		t.Fatalf("revoke scope: %v", rErr)
@@ -474,6 +490,22 @@ func TestExecScopedShell_SandboxAndFailClosed(t *testing.T) {
 		}
 		if _, wErr := d.execScopedShell(context.Background(), rt2, &s2, "echo nope > '"+filepath.Join(toolDir, "x")+"'", "", 15); wErr == nil {
 			t.Fatalf("expected ro_binds directory to be read-only")
+		}
+	})
+
+	// Non-zero exit must include stderr/stdout (and sandbox no-net hint when
+	// --unshare-net is active) inside the returned error so bots see it.
+	t.Run("failure_error_includes_stderr_and_sandbox_hint", func(t *testing.T) {
+		_, sErr := d.execScopedShell(context.Background(), rt, &s1,
+			`echo "curl: (6) Could not resolve host: example.com" >&2; exit 6`, "", 15)
+		if sErr == nil {
+			t.Fatalf("expected non-zero exit error")
+		}
+		if !strings.Contains(sErr.Error(), "Could not resolve host") {
+			t.Fatalf("expected stderr in error, got %q", sErr.Error())
+		}
+		if !strings.Contains(sErr.Error(), "--unshare-net") {
+			t.Fatalf("expected sandbox no-net hint in error, got %q", sErr.Error())
 		}
 	})
 }

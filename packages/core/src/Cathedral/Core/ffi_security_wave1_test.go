@@ -57,6 +57,24 @@ func TestDaemonShellBwrapArgsRuntimeOnly(t *testing.T) {
 	if !strings.Contains(roJoined, "\x00--ro-bind\x00"+ws+"\x00"+ws+"\x00") {
 		t.Fatalf("fs_write=deny must mount workspace read-only: %v", roArgs)
 	}
+	if !strings.Contains(joined, "\x00--unshare-net\x00") {
+		t.Fatalf("default policy (net=deny, bwrap_net=false) must pass --unshare-net: %v", args)
+	}
+
+	netPol := pol
+	netPol.BwrapNet = true
+	netArgs := daemonShellBwrapArgs(ws, netPol, "echo hi", t.TempDir())
+	netJoined := "\x00" + strings.Join(netArgs, "\x00") + "\x00"
+	if strings.Contains(netJoined, "\x00--unshare-net\x00") {
+		t.Fatalf("bwrap_net=true must omit --unshare-net even when net=deny: %v", netArgs)
+	}
+
+	if hint := sandboxNoNetHint("curl: (6) Could not resolve host: example.com", false); !strings.Contains(hint, "--unshare-net") {
+		t.Fatalf("expected --unshare-net hint for DNS failure, got %q", hint)
+	}
+	if hint := sandboxNoNetHint("syntax error near unexpected token", false); hint != "" {
+		t.Fatalf("unexpected hint for non-network failure: %q", hint)
+	}
 }
 
 func TestDaemonShellIgnoresNoBwrapArgument(t *testing.T) {

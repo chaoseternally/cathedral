@@ -489,6 +489,7 @@ func (d *cathedralDaemon) activePolicyProfile() policyProfile {
 		Mcp      string `json:"mcp"`
 		Subagent string `json:"subagent"`
 		UseBwrap *bool  `json:"use_bwrap"`
+		BwrapNet *bool  `json:"bwrap_net"`
 	}
 	if json.Unmarshal([]byte(raw), &parsed) != nil {
 		return pol
@@ -496,6 +497,10 @@ func (d *cathedralDaemon) activePolicyProfile() policyProfile {
 	useBwrap := pol.UseBwrap
 	if parsed.UseBwrap != nil {
 		useBwrap = *parsed.UseBwrap
+	}
+	bwrapNet := pol.BwrapNet
+	if parsed.BwrapNet != nil {
+		bwrapNet = *parsed.BwrapNet
 	}
 	validLevel := func(v, fallback string) string {
 		switch v {
@@ -513,6 +518,7 @@ func (d *cathedralDaemon) activePolicyProfile() policyProfile {
 		Mcp:      validLevel(parsed.Mcp, pol.Mcp),
 		Subagent: validLevel(parsed.Subagent, pol.Subagent),
 		UseBwrap: useBwrap,
+		BwrapNet: bwrapNet,
 	}
 }
 
@@ -838,7 +844,7 @@ func daemonShellBwrapArgs(wsRoot string, pol policyProfile, cmdStr, sessionDir s
 		"--bind", filepath.Join(sessionDir, "tmp"), "/tmp",
 		"--bind", filepath.Join(sessionDir, "home"), shellSandboxHome,
 	}
-	if pol.Net != "allow" {
+	if pol.Net != "allow" && !pol.BwrapNet {
 		bwrapArgs = append(bwrapArgs, "--unshare-net")
 	}
 	for _, p := range []string{"/nix/store", "/usr", "/bin", "/sbin", "/lib", "/lib64"} {
@@ -948,9 +954,43 @@ func (d *cathedralDaemon) runShellTool(ctx context.Context, sessionID, callID, w
 		return out, fmt.Errorf("command timed out after %ds\n%s", timeout, out)
 	}
 	if cErr != nil {
+		if pol.UseBwrap && pol.Net != "allow" && !pol.BwrapNet {
+			out += sandboxNoNetHint(out, false)
+		}
 		return out, fmt.Errorf("%w\n%s", cErr, out)
 	}
 	return out, nil
+}
+
+// sandboxNoNetHint returns a concise diagnostic note when a sandboxed shell
+// command fails with a classic DNS/network-unreachable error while
+// --unshare-net is active.
+func sandboxNoNetHint(out string, scoped bool) string {
+	lower := strings.ToLower(out)
+	matched := false
+	for _, needle := range []string{
+		"could not resolve host",
+		"temporary failure in name resolution",
+		"name or service not known",
+		"network is unreachable",
+		"network unreachable",
+		"getaddrinfo",
+		"enotfound",
+		"eai_again",
+		"enetunreach",
+	} {
+		if strings.Contains(lower, needle) {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		return ""
+	}
+	if scoped {
+		return "\n[sandbox] Shell ran with --unshare-net (network disabled). Enable \"Network access in shell\" for this scope in Settings -> Plugins if network access is needed."
+	}
+	return "\n[sandbox] Shell ran with --unshare-net (network disabled). Enable \"Network access in bwrap shell\" in Settings -> Policy if network access is needed."
 }
 
 func (d *cathedralDaemon) executeToolRaw(ctx context.Context, sessionID, callID, name string, args map[string]string, effect, detail string) (string, error) {
@@ -975,7 +1015,7 @@ func (d *cathedralDaemon) executeToolRaw(ctx context.Context, sessionID, callID,
 		err = fmt.Errorf("unknown tool: %s (cathedral-core-tools is disabled)", name)
 	} else if isSubagentTool(name) && !d.subagentsPluginEnabled() {
 		err = fmt.Errorf("unknown tool: %s (cathedral-subagents is disabled)", name)
-	} else if builtinOut, builtinErr, handled := d.runBuiltinToolGo(ctx, wsRoot, name, args); handled {
+	} else if builtinOut, builtinErr, handled := d.runBuiltinToolGoForSession(ctx, sessionID, wsRoot, name, args); handled {
 		out, err = builtinOut, builtinErr
 	} else {
 		switch name {

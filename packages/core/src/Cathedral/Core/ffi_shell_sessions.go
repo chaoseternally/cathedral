@@ -86,6 +86,8 @@ func (s *shellSessions) acquire(id string) (string, func(), error) {
 	if e == nil {
 		e = &shellSession{path: filepath.Join(s.root, hex.EncodeToString([]byte(id))), last: time.Now()}
 		s.entries[id] = e
+	} else if !e.deleted {
+		e.last = time.Now()
 	}
 	if e.deleted {
 		return "", nil, errors.New("shell session deleted")
@@ -161,6 +163,29 @@ func (s *shellSessions) drop(id string) {
 func ffiDropShellSession(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickrt.Value {
 	takeDaemon(daemonVal).shells.drop(flickrt.AsString(idVal))
 	return flickrt.Unit
+}
+
+// sessionSandboxDir returns the session's bwrap storage directory (containing
+// tmp/ and home/) when bwrap is enabled and the session ID is non-empty,
+// ensuring the directories exist so file tools and shell share the same
+// isolated /tmp and /cathedral-home.
+func (d *cathedralDaemon) sessionSandboxDir(sessionID string) string {
+	if d == nil || strings.TrimSpace(sessionID) == "" {
+		return ""
+	}
+	if !d.activePolicyProfile().UseBwrap {
+		return ""
+	}
+	dir, release, err := d.shells.acquire(sessionID)
+	if err != nil {
+		return ""
+	}
+	release()
+	return dir
+}
+
+func ffiShellSessionDir(_ *flickrt.Fiber, daemonVal, idVal flickrt.Value) flickrt.Value {
+	return takeDaemon(daemonVal).sessionSandboxDir(flickrt.AsString(idVal))
 }
 
 func (d *cathedralDaemon) reapShellSessions(now time.Time) {

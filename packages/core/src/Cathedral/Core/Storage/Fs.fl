@@ -296,6 +296,41 @@ let resolve_workspace_path root rel =
       | Err _ -> Err "path escapes workspace"
       | Ok _ -> Ok candidate
 
+/// Resolves `rel` against `root` first; when outside `root`, checks each
+/// `(virtual_prefix, host_dir)` sandbox mount (e.g. `/tmp` -> `<session>/tmp`)
+/// with the same lexical and symlink containment rules.
+resolve_workspace_path_with_mounts :
+  String ->
+  List (String, String) ->
+  String ->{FileSystem.FileSystem, Async, Path.Path}
+  Result String String
+let resolve_workspace_path_with_mounts root mounts rel =
+  match resolve_workspace_path root rel with
+  | Ok path -> Ok path
+  | Err _ ->
+    let trimmed = String.trim rel
+    if trimmed == "" || not (String.starts_with "/" trimmed) then
+      Err "path escapes workspace"
+    else
+      resolve_mount_path mounts (Paths.clean trimmed)
+
+mount_match : String -> (String, String) -> Bool
+let mount_match cleaned (prefix, _) =
+  cleaned == prefix || String.starts_with (prefix ++ "/") cleaned
+
+resolve_mount_path :
+  List (String, String) -> String ->{FileSystem.FileSystem, Async, Path.Path} Result String String
+let resolve_mount_path mounts cleaned =
+  match List.find (mount_match cleaned) mounts with
+  | None -> Err "path escapes workspace"
+  | Some (prefix, host_dir) ->
+    let sub =
+      if cleaned == prefix then
+        "."
+      else
+        String.slice (String.length prefix + 1) (String.length cleaned) cleaned
+    resolve_workspace_path host_dir sub
+
 /// The byte cap of one project-file read (1 MiB), as the Go primitive held it.
 project_file_limit : Int
 let project_file_limit = 1048576

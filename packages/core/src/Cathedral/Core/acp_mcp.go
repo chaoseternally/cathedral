@@ -993,6 +993,10 @@ func (d *cathedralDaemon) grepWorkspace(_ context.Context, wsRoot string, args m
 // Flick `BuiltinTools` rules. Returns handled=false for any other tool name so
 // the caller keeps its existing dispatch (shell, subagent_*).
 func (d *cathedralDaemon) runBuiltinToolGo(ctx context.Context, wsRoot, name string, args map[string]string) (out string, err error, handled bool) {
+	return d.runBuiltinToolGoForSession(ctx, "", wsRoot, name, args)
+}
+
+func (d *cathedralDaemon) runBuiltinToolGoForSession(ctx context.Context, sessionID, wsRoot, name string, args map[string]string) (out string, err error, handled bool) {
 	if isCoreTool(name) && !d.coreToolsPluginEnabled() {
 		return "", fmt.Errorf("unknown tool: %s (cathedral-core-tools is disabled)", name), true
 	}
@@ -1020,7 +1024,7 @@ func (d *cathedralDaemon) runBuiltinToolGo(ctx context.Context, wsRoot, name str
 		return out, err, true
 
 	case "read", "write", "edit", "glob", "grep":
-		out, err = callWorkspaceToolDups(wsRoot, name, args)
+		out, err = callWorkspaceToolDupsIn(wsRoot, d.sessionSandboxDir(sessionID), name, args)
 		return out, err, true
 
 	case "web_fetch":

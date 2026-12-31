@@ -157,6 +157,7 @@ export function useSettings(deps: SettingsDeps) {
     mcp: 'ask',
     subagent: 'allow',
     use_bwrap: true,
+    bwrap_net: false,
   });
   const policySaving = ref(false);
   const policyStatus = ref('');

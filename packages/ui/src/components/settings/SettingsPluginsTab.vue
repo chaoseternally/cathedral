@@ -268,6 +268,30 @@ function parseShellRoBinds(text: string): string[] {
   return out;
 }
 
+async function toggleScopeGrantFlag(
+  pluginId: string,
+  scopeId: string,
+  grant: PluginScopeGrant,
+  key: string,
+  enabled: boolean,
+) {
+  pluginScopesBusy.value = grant.id;
+  try {
+    const nextConfig: Record<string, unknown> = { ...(grant.config ?? {}), [key]: enabled };
+    const res = await api.mutatePluginScopeGrant(pluginId, scopeId, {
+      kind: grant.kind,
+      target: grant.target || '',
+      mode: grant.mode,
+      config: nextConfig,
+    });
+    replacePluginScope(pluginId, res.scope);
+  } catch (error) {
+    status.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    pluginScopesBusy.value = '';
+  }
+}
+
 async function saveShellRoBinds(pluginId: string, scopeId: string, grant: PluginScopeGrant) {
   pluginScopesBusy.value = grant.id;
   try {
@@ -616,6 +640,13 @@ async function savePluginSettings(info: ExtendedPluginInfo) {
                   v-if="grant.kind === 'shell' && !scope.revoked_at"
                   class="plugin-scope-shell-binds"
                 >
+                  <CatSwitch
+                    :model-value="grant.config?.allow_net === true"
+                    :disabled="pluginScopesBusy === grant.id"
+                    :label="t('scopesShellAllowNet')"
+                    :description="t('scopesShellAllowNetDesc')"
+                    @update:model-value="(val: boolean) => toggleScopeGrantFlag(info.id, scope.scope_id, grant, 'allow_net', val)"
+                  />
                   <label
                     class="plugin-setting-label"
                     :for="`scope-ro-binds-${grant.id}`"
@@ -643,6 +674,18 @@ async function savePluginSettings(info: ExtendedPluginInfo) {
                       {{ t('scopesSave') }}
                     </CatButton>
                   </div>
+                </div>
+                <div
+                  v-else-if="grant.kind === 'net' && grant.mode === 'allow' && !scope.revoked_at"
+                  class="plugin-scope-shell-binds"
+                >
+                  <CatSwitch
+                    :model-value="grant.config?.allow_private_net === true"
+                    :disabled="pluginScopesBusy === grant.id"
+                    :label="t('scopesNetPrivateNet')"
+                    :description="t('scopesNetPrivateNetDesc')"
+                    @update:model-value="(val: boolean) => toggleScopeGrantFlag(info.id, scope.scope_id, grant, 'allow_private_net', val)"
+                  />
                 </div>
               </div>
             </div>

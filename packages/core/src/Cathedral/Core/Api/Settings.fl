@@ -116,7 +116,7 @@ let handle_policy_live request =
   match request.method with
   | "GET" -> Http.json_response 200 Contract.PolicyProfile.schema (SettingsStore.policy_profile ())
   | "POST" ->
-    match Http.decode Contract.PolicyProfile.schema request.body with
+    match Http.decode_codec Contract.policy_profile_json request.body with
     | None -> Http.error_response 400 "invalid policy profile json"
     | Some profile ->
       match SettingsStore.save_policy_profile profile with

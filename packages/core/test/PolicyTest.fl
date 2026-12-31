@@ -71,6 +71,7 @@ suite "Cathedral.Core.Policy" {
       mcp = Contract.Ask
       subagent = Contract.Allow
       use_bwrap = true
+      bwrap_net = false
     }
     let outcome = result { Policy.enforce_subagent profile Contract.Subagent "role=smol" }
     let message =
@@ -89,6 +90,7 @@ suite "Cathedral.Core.Policy" {
       mcp = Contract.Ask
       subagent = Contract.Allow
       use_bwrap = true
+      bwrap_net = false
     }
     let outcome = result { Policy.enforce_subagent profile Contract.FsRead "flake.nix" }
     let ok =
@@ -139,6 +141,7 @@ suite "Cathedral.Core.Policy" {
       mcp = Contract.Allow
       subagent = Contract.Allow
       use_bwrap = true
+      bwrap_net = true
     }
     let readonly : Contract.PolicyProfile = {
       fs_read = Contract.Allow
@@ -148,6 +151,7 @@ suite "Cathedral.Core.Policy" {
       mcp = Contract.Deny
       subagent = Contract.Allow
       use_bwrap = true
+      bwrap_net = false
     }
     let shell_query : Policy.Query = {
       effect = Contract.Shell

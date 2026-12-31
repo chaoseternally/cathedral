@@ -31,6 +31,7 @@ const PRESETS: PolicyPreset[] = [
       mcp: 'ask',
       subagent: 'allow',
       use_bwrap: true,
+      bwrap_net: false,
     },
   },
   {
@@ -45,6 +46,7 @@ const PRESETS: PolicyPreset[] = [
       mcp: 'deny',
       subagent: 'allow',
       use_bwrap: true,
+      bwrap_net: false,
     },
   },
   {
@@ -60,6 +62,7 @@ const PRESETS: PolicyPreset[] = [
       mcp: 'allow',
       subagent: 'allow',
       use_bwrap: true,
+      bwrap_net: true,
     },
   },
 ];
@@ -84,6 +87,7 @@ function applyPreset(preset: PolicyPreset) {
   policyProfile.value = {
     ...preset.profile,
     use_bwrap: policyProfile.value.use_bwrap,
+    bwrap_net: policyProfile.value.bwrap_net,
   };
   void savePolicyProfile(policyProfile.value);
 }
@@ -134,6 +138,13 @@ function setEffectLevel(key: EffectKey, level: PermissionLevel | '') {
     v-model="policyProfile.use_bwrap"
     :label="t('bubblewrapBwrapShellSandbox')"
     :description="t('isolatesTheFilesystemForBashCommands')"
+  />
+
+  <CatSwitch
+    v-if="policyProfile.use_bwrap"
+    v-model="policyProfile.bwrap_net"
+    :label="t('bwrapShellNet')"
+    :description="t('bwrapShellNetDescription')"
   />
 
   <div class="card-actions">

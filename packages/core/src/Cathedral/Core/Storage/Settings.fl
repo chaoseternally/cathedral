@@ -47,7 +47,7 @@ let get_plain key =
 policy_profile : Unit ->{Db.Db} Contract.PolicyProfile
 let policy_profile () =
   get_plain "policy_profile"
-  |> Option.map (Http.decode Contract.PolicyProfile.schema)
+  |> Option.map (Http.decode_codec Contract.policy_profile_json)
   |> Option.flatten
   |> Option.with_default Contract.default_policy
 

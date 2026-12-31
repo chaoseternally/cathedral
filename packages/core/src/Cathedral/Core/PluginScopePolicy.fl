@@ -48,6 +48,7 @@ type alias Profile = {
   mcp : String
   subagent : String
   use_bwrap : Bool
+  bwrap_net : Bool
 } deriving Schema
 
 type alias Decision = { action : String; code : String; message : String; audit : String }

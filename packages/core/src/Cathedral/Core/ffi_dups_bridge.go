@@ -102,14 +102,15 @@ func callReadWindowTextDups(text string, offset, limit int) string {
 	)
 }
 
-func callWorkspaceToolDups(ws, tool string, args map[string]string) (string, error) {
+func callWorkspaceToolDupsIn(ws, sandboxDir, tool string, args map[string]string) (string, error) {
 	encoded, err := json.Marshal(args)
 	if err != nil {
 		return "", err
 	}
-	res, err := parseDupsResult(F_Cathedral_Core_DupsBridge__workspace_tool_json(
+	res, err := parseDupsResult(F_Cathedral_Core_DupsBridge__workspace_tool_with_sandbox_json(
 		flickBridgeFiber(),
 		ws,
+		sandboxDir,
 		tool,
 		string(encoded),
 	))
@@ -120,6 +121,10 @@ func callWorkspaceToolDups(ws, tool string, args map[string]string) (string, err
 		return "", errors.New(res.Error)
 	}
 	return res.Value, nil
+}
+
+func callWorkspaceToolDups(ws, tool string, args map[string]string) (string, error) {
+	return callWorkspaceToolDupsIn(ws, "", tool, args)
 }
 
 type dupsEditOutcome struct {

@@ -128,28 +128,33 @@ let read_window_text text offset limit = BuiltinTools.read_window text offset li
 
 workspace_tool_result :
   String ->
+  List (String, String) ->
   String ->
   List (String, String) ->{FileSystem.FileSystem, Path.Path, Async}
   Result String String
-let workspace_tool_result ws tool args =
+let workspace_tool_result ws mounts tool args =
   match BuiltinTools.normalize_tool_args tool args with
   | Err message -> Err message
   | Ok norm ->
     match tool with
-    | "read" -> BuiltinTools.read_tool ws norm
-    | "write" -> BuiltinTools.write_tool ws norm
-    | "edit" -> BuiltinTools.edit_tool ws norm
-    | "glob" -> BuiltinTools.glob_tool ws norm
-    | "grep" -> BuiltinTools.grep_tool ws norm
+    | "read" -> BuiltinTools.read_tool_in ws mounts norm
+    | "write" -> BuiltinTools.write_tool_in ws mounts norm
+    | "edit" -> BuiltinTools.edit_tool_in ws mounts norm
+    | "glob" -> BuiltinTools.glob_tool_in ws mounts norm
+    | "grep" -> BuiltinTools.grep_tool_in ws mounts norm
     | _ -> Err "unknown tool: \{tool}"
 
-workspace_tool_json : String -> String -> String ->{Async} String
-let workspace_tool_json ws tool args_json =
+workspace_tool_with_sandbox_json : String -> String -> String -> String ->{Async} String
+let workspace_tool_with_sandbox_json ws sandbox_dir tool args_json =
   let args = JsonObject.arg_pairs args_json
+  let mounts = BuiltinTools.sandbox_mounts_of sandbox_dir
   let result = provide (Layer.merge FileSystem.node Path.layer) {
-    workspace_tool_result ws tool args
+    workspace_tool_result ws mounts tool args
   }
   result_json result
+
+workspace_tool_json : String -> String -> String ->{Async} String
+let workspace_tool_json ws tool args_json = workspace_tool_with_sandbox_json ws "" tool args_json
 
 edit_text_json : String -> String -> String -> Bool -> String
 let edit_text_json original old_text new_text replace_all =
@@ -249,6 +254,7 @@ let keep_linked probe =
     let _ = format_session_page_json "{}" "[]" "{}"
     String.length (instructions_section "" "" "")
       + String.length (workspace_tool_json "" "read" "{}")
+      + String.length (workspace_tool_with_sandbox_json "" "" "read" "{}")
       + String.length (load_skill_content_json "" "" "")
   else
     0

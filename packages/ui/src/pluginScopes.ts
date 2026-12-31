@@ -38,6 +38,7 @@ export function scopeGrantSummary(grant: {
     if (ops.length) notes.push(ops.join(', '));
   }
   if (grant.kind === 'shell') {
+    if (grant.config?.allow_net === true) notes.push('network');
     const binds = Array.isArray(grant.config?.ro_binds)
       ? grant.config.ro_binds.filter((v): v is string => typeof v === 'string' && v.trim() !== '')
       : [];

@@ -245,6 +245,15 @@ func (d *cathedralDaemon) resolveScopedPath(scopeID, rawPath, needMode string) (
 			return checkRoot(projRoot, cleanAbs, g.Mode, "project_fs:"+projectID)
 		}
 	}
+	// Sync read-only file tools with shell ro_binds so scoped read/glob/grep
+	// can inspect the same extra RO paths mounted into the scoped shell.
+	if shellGrant, ok := activeGrantOf(scope, "shell", ""); ok && (shellGrant.Mode == "private_only" || shellGrant.Mode == "scoped") {
+		for _, bindRoot := range resolveScopedShellROBinds(shellGrant, canonPrivate) {
+			if pathWithinRoot(cleanAbs, bindRoot) {
+				return checkRoot(bindRoot, cleanAbs, "ro", "shell_ro_bind")
+			}
+		}
+	}
 	return "", "", &scopedPathError{Code: "PATH_ESCAPES_SCOPE", Message: "absolute path is outside all granted roots"}
 }
 
@@ -441,16 +450,16 @@ func (d *cathedralDaemon) execScopedShell(ctx context.Context, rt pluginScopeRun
 	if !ok || (shellGrant.Mode != "private_only" && shellGrant.Mode != "scoped") {
 		return "", &scopedPathError{Code: "GRANT_DENIED", Message: "shell grant missing"}
 	}
-	// Network namespace is all-or-nothing: keep --unshare-net unless net: allow
-	// has unrestricted allow_hosts.
-	allowNet := false
-	if ng, nOk := activeGrantOf(scope, "net", ""); nOk && ng.Mode == "allow" {
-		hosts, _ := asStringSlice(ng.Config["allow_hosts"])
-		if len(hosts) == 0 && boolConfig(ng.Config, "allow_private_net") {
-			allowNet = true
-		} else if len(hosts) == 0 {
-			// Public-only net grant still cannot enforce SSRF inside raw shell without a proxy.
-			allowNet = false
+	// Network namespace is all-or-nothing: keep --unshare-net unless either
+	// shell.allow_net is explicitly enabled, or net: allow has unrestricted
+	// allow_hosts with allow_private_net.
+	allowNet := boolConfig(shellGrant.Config, "allow_net")
+	if !allowNet {
+		if ng, nOk := activeGrantOf(scope, "net", ""); nOk && ng.Mode == "allow" {
+			hosts, _ := asStringSlice(ng.Config["allow_hosts"])
+			if len(hosts) == 0 && boolConfig(ng.Config, "allow_private_net") {
+				allowNet = true
+			}
 		}
 	}
 	maxTimeout := defaultShellTimeoutSeconds
@@ -490,18 +499,25 @@ func (d *cathedralDaemon) execScopedShell(ctx context.Context, rt pluginScopeRun
 	}
 	cmd.WaitDelay = 2 * time.Second
 	var buf bytes.Buffer
-	cmd.Stdout = &limitedWriter{buf: &buf, max: maxShellStreamBytes}
-	cmd.Stderr = &limitedWriter{buf: &buf, max: maxShellStreamBytes}
+	w := &limitedWriter{buf: &buf, max: maxShellStreamBytes}
+	cmd.Stdout = w
+	cmd.Stderr = w
 	runErr := cmd.Run()
 	out := buf.String()
 	if runErr != nil {
 		if runCtx.Err() == context.DeadlineExceeded {
-			return out, fmt.Errorf("command timed out after %ds", timeoutSec)
+			if out != "" {
+				return out, fmt.Errorf("command timed out after %ds\n%s", timeoutSec, out)
+			}
+			return "", fmt.Errorf("command timed out after %ds", timeoutSec)
+		}
+		if !allowNet {
+			out += sandboxNoNetHint(out, true)
 		}
 		if out == "" {
 			return runErr.Error(), runErr
 		}
-		return out, runErr
+		return out, fmt.Errorf("%w\n%s", runErr, out)
 	}
 	return out, nil
 }

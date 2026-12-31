@@ -70,6 +70,10 @@ test('scopeGrantSummary and activeScopeGrants format grants cleanly', () => {
     scopeGrantSummary({ kind: 'sessions', target: 'proj_1', mode: 'allow', config: { read: true, send: true } }),
     'sessions · proj_1 · allow (read, send)',
   );
+  assert.equal(
+    scopeGrantSummary({ kind: 'shell', mode: 'scoped', config: { allow_net: true, ro_binds: ['/opt/tools'] } }),
+    'shell · scoped (network; ro_binds: /opt/tools)',
+  );
   const active = activeScopeGrants({
     scope_id: 'scp_1',
     owner_plugin_id: 'bots',

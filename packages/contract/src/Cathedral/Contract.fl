@@ -47,6 +47,7 @@ type alias PolicyProfile = {
   mcp : PermissionLevel
   subagent : PermissionLevel
   use_bwrap : Bool
+  bwrap_net : Bool
 } deriving Schema
 
 /// Default safe policy profile: read allowed, write/shell ask, net denied.
@@ -59,6 +60,22 @@ let default_policy = {
   mcp = Ask
   subagent = Allow
   use_bwrap = true
+  bwrap_net = false
+}
+
+/// The `PolicyProfile` codec: `use_bwrap` defaults to `true` and `bwrap_net`
+/// defaults to `false` when absent, so profiles persisted before those toggles
+/// existed still decode cleanly.
+policy_profile_json : PureCodec Json PolicyProfile
+let policy_profile_json = codec PolicyProfile.schema {
+  fs_read = field "fs_read" (Codec.json PermissionLevel.schema)
+  fs_write = field "fs_write" (Codec.json PermissionLevel.schema)
+  shell = field "shell" (Codec.json PermissionLevel.schema)
+  net = field "net" (Codec.json PermissionLevel.schema)
+  mcp = field "mcp" (Codec.json PermissionLevel.schema)
+  subagent = field "subagent" (Codec.json PermissionLevel.schema)
+  use_bwrap = on_missing (fun () -> true) (field "use_bwrap" Codec.bool)
+  bwrap_net = on_missing (fun () -> false) (field "bwrap_net" Codec.bool)
 }
 
 /// One permission override on top of the default policy.

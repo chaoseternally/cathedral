@@ -217,13 +217,14 @@ let call_workspace_tool daemon session_id tool args =
   | Err message -> Ok (call_result_json false message)
   | Ok norm ->
     let ws = BuiltinTools.workspace_for_session daemon session_id
+    let mounts = BuiltinTools.sandbox_mounts_of (SessionHost.shell_session_dir daemon session_id)
     let result =
       match tool with
-      | "read" -> BuiltinTools.read_tool ws norm
-      | "write" -> BuiltinTools.write_tool ws norm
-      | "edit" -> BuiltinTools.edit_tool ws norm
-      | "glob" -> BuiltinTools.glob_tool ws norm
-      | "grep" -> BuiltinTools.grep_tool ws norm
+      | "read" -> BuiltinTools.read_tool_in ws mounts norm
+      | "write" -> BuiltinTools.write_tool_in ws mounts norm
+      | "edit" -> BuiltinTools.edit_tool_in ws mounts norm
+      | "glob" -> BuiltinTools.glob_tool_in ws mounts norm
+      | "grep" -> BuiltinTools.grep_tool_in ws mounts norm
       | _ -> Err "unknown tool: \{tool}"
     match result with
     | Ok output -> Ok (call_result_json true output)
