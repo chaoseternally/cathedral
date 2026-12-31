@@ -218,12 +218,13 @@ type policyProfile struct {
 	Mcp      string `json:"mcp"`
 	Subagent string `json:"subagent"`
 	UseBwrap bool   `json:"use_bwrap"`
+	BwrapNet bool   `json:"bwrap_net"`
 }
 
 func defaultPolicyProfile() policyProfile {
 	return policyProfile{
 		FsRead: "allow", FsWrite: "ask", Shell: "ask",
-		Net: "deny", Mcp: "ask", Subagent: "allow", UseBwrap: true,
+		Net: "deny", Mcp: "ask", Subagent: "allow", UseBwrap: true, BwrapNet: false,
 	}
 }
 
@@ -244,6 +245,28 @@ const sessionQueueDDL = `CREATE TABLE IF NOT EXISTS session_queue (
 )`
 
 const sessionQueueIndexDDL = `CREATE INDEX IF NOT EXISTS idx_session_queue_session ON session_queue(session_id, position, created_at)`
+
+const pluginAgentSessionsDDL = `CREATE TABLE IF NOT EXISTS plugin_agent_sessions (
+	project_id TEXT NOT NULL,
+	plugin_id TEXT NOT NULL,
+	scope_key TEXT NOT NULL,
+	session_id TEXT NOT NULL,
+	provider TEXT NOT NULL,
+	model TEXT NOT NULL,
+	revision INTEGER NOT NULL DEFAULT 0,
+	scope_id TEXT NOT NULL DEFAULT '',
+	grants_version INTEGER NOT NULL DEFAULT 0,
+	host_tools_json TEXT NOT NULL DEFAULT '[]',
+	mcp_servers_json TEXT NOT NULL DEFAULT '[]',
+	plugin_tools_json TEXT NOT NULL DEFAULT '[]',
+	system_prompt TEXT NOT NULL DEFAULT '',
+	history_json TEXT NOT NULL DEFAULT '[]',
+	expires_at_ms INTEGER NOT NULL DEFAULT 0,
+	updated_at TEXT NOT NULL DEFAULT '',
+	PRIMARY KEY (project_id, plugin_id, scope_key)
+)`
+
+const pluginAgentSessionsIndexDDL = `CREATE INDEX IF NOT EXISTS idx_plugin_agent_sessions_expires ON plugin_agent_sessions(expires_at_ms)`
 
 type cronRecord struct {
 	ID                    string `json:"id"`
@@ -527,6 +550,10 @@ func newSQLiteStore(dbPath string) (*sqliteStore, error) {
 		return nil, err
 	}
 	if err := store.ensureSessionWorktreeColumns(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := store.ensurePluginAgentSessionsSchema(); err != nil {
 		_ = db.Close()
 		return nil, err
 	}

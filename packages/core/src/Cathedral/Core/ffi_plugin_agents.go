@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -31,14 +32,19 @@ type pluginAgentRegistry struct {
 	closed    bool
 }
 type pluginAgentSession struct {
-	id, model     string
-	revision      int
-	busy          bool
-	expires       time.Time
-	scopeID       string
-	grantsVersion int
-	hostTools     []string
-	mcpServers    []string
+	id, provider, model string
+	native              bool
+	revision            int
+	busy                bool
+	expires             time.Time
+	scopeID             string
+	grantsVersion       int
+	hostTools           []string
+	mcpServers          []string
+	pluginTools         []mcpToolSchema
+	// Native persistent session state (only touched by active worker while busy).
+	system  string
+	history []messageRecord
 	// Only the active worker touches the transport until it releases busy.
 	bridge *pluginAgentBridge
 	acp    *agyACPSession
@@ -148,13 +154,12 @@ func (p *pluginProcess) handlePluginAgent(method string, raw json.RawMessage) (a
 	reg := &p.daemon.pluginAgents
 	acp := isACPProvider(in.Provider)
 	backend := "native"
-	modes := []string{"ephemeral"}
+	modes := []string{"ephemeral", "persistent"}
 	if acp {
 		backend = "acp"
 		if p.daemon.resolvePluginACPDialect(in.Provider) == nil || p.daemon.fakeLLM {
 			return nil, agentError("MODEL_UNAVAILABLE")
 		}
-		modes = append(modes, "persistent")
 	}
 	if method == "agents/capabilities" || method == "agents/run" {
 		if in.Model == "" || in.Provider == "" || strings.TrimSpace(in.Model) != in.Model || strings.TrimSpace(in.Provider) != in.Provider {
@@ -216,14 +221,20 @@ func (p *pluginProcess) handlePluginAgent(method string, raw json.RawMessage) (a
 		reuse := in.Input.Mode == "delta"
 		if persistent {
 			s = reg.sessions[scope]
+			if s == nil && p.daemon.store != nil {
+				if loaded, err := p.daemon.store.loadPluginAgentSession(scope); err == nil && loaded != nil {
+					s = loaded
+					reg.sessions[scope] = s
+				}
+			}
 			if s != nil && s.busy {
 				return nil, agentError("SESSION_BUSY")
 			}
 			if reuse {
-				if s == nil || s.id != in.Session.Expected || !s.acp.isAlive() || time.Now().After(s.expires) {
+				if s == nil || s.id != in.Session.Expected || !s.isAlive() || time.Now().After(s.expires) {
 					return nil, agentError("SESSION_EXPIRED")
 				}
-				if !s.sameTools(in) || s.model != in.Model || in.Session.Revision == nil || *in.Session.Revision != s.revision {
+				if !s.sameTools(in) || s.provider != in.Provider || s.model != in.Model || in.Session.Revision == nil || *in.Session.Revision != s.revision {
 					return nil, agentError("SESSION_STALE")
 				}
 				if in.Session.ExpectedGrantsVersion != nil && *in.Session.ExpectedGrantsVersion != scopeRT.GrantsVersion {
@@ -240,15 +251,21 @@ func (p *pluginProcess) handlePluginAgent(method string, raw json.RawMessage) (a
 					return nil, agentError("SESSION_LIMIT")
 				}
 				if s != nil {
+					if s.native && p.daemon.store != nil {
+						_ = p.daemon.store.deletePluginAgentSession(scope)
+					}
 					reg.retire(s)
 				}
 				s = &pluginAgentSession{
 					id:            newID("ags"),
+					provider:      in.Provider,
 					model:         in.Model,
+					native:        !acp,
 					scopeID:       scopeRT.ScopeID,
 					grantsVersion: scopeRT.GrantsVersion,
 					hostTools:     append([]string(nil), in.HostTools...),
 					mcpServers:    append([]string(nil), in.MCPServers...),
+					pluginTools:   in.schemas(),
 				}
 				reg.sessions[scope] = s
 			}
@@ -280,10 +297,15 @@ func (p *pluginProcess) handlePluginAgent(method string, raw json.RawMessage) (a
 		scope := pluginAgentScope{owner, in.Scope}
 		s := reg.sessions[scope]
 		if method == "agents/session/status" {
+			if s == nil && p.daemon.store != nil {
+				if loaded, err := p.daemon.store.loadPluginAgentSession(scope); err == nil && loaded != nil {
+					return map[string]any{"alive": true, "agent_session_id": loaded.id, "revision": loaded.revision, "busy": false, "model": loaded.model}, nil
+				}
+			}
 			if s == nil {
 				return map[string]any{"alive": false}, nil
 			}
-			alive := s.busy || (s.acp.isAlive() && !time.Now().After(s.expires))
+			alive := s.busy || (s.isAlive() && !time.Now().After(s.expires))
 			return map[string]any{"alive": alive, "agent_session_id": s.id, "revision": s.revision, "busy": s.busy, "model": s.model}, nil
 		}
 		if s != nil {
@@ -292,6 +314,9 @@ func (p *pluginProcess) handlePluginAgent(method string, raw json.RawMessage) (a
 			}
 			delete(reg.sessions, scope)
 			reg.retire(s)
+		}
+		if p.daemon.store != nil {
+			_ = p.daemon.store.deletePluginAgentSession(scope)
 		}
 		return map[string]any{"ok": true}, nil
 	}
@@ -340,7 +365,7 @@ func (in *pluginAgentRequest) validate(acp bool) error {
 		in.Session.Mode = "ephemeral"
 	}
 	if in.Session.Mode == "persistent" {
-		if !acp || strings.TrimSpace(in.Session.Scope) == "" {
+		if strings.TrimSpace(in.Session.Scope) == "" {
 			return bad
 		}
 	} else if in.Session.Mode != "ephemeral" || in.Input.Mode == "delta" || in.Session.Rotate {
@@ -550,10 +575,10 @@ func (r *pluginAgentRun) execute(ctx context.Context, d *cathedralDaemon, in plu
 	if ctx.Err() != nil {
 		err = ctx.Err()
 	}
-	if err == nil && s != nil {
+	if err == nil && s != nil && !s.native {
 		content, err = r.runACP(ctx, d, in, s, scopeRT)
 	} else if err == nil {
-		content, err = r.runNative(ctx, d, in, scopeRT)
+		content, err = r.runNative(ctx, d, in, s, scopeRT)
 	}
 	reg := &d.pluginAgents
 	reg.mu.Lock()
@@ -579,9 +604,11 @@ func (r *pluginAgentRun) execute(ctx context.Context, d *cathedralDaemon, in plu
 		event["content"] = content
 	}
 	if s != nil {
-		s.busy = false
 		keepAlive := reg.sessions[scope] == s &&
-			(r.status == "completed" || (r.status == "cancelled" && r.sessionDrained && s.acp != nil && s.acp.isAlive()))
+			(r.status == "completed" || (r.status == "cancelled" && r.sessionDrained && s.isAlive()))
+		var ttl time.Duration
+		var persistSnap *pluginAgentSession
+		persistNative := s.native && d.store != nil && in.Session.Mode == "persistent"
 		if keepAlive {
 			s.revision++
 			event["agent_session_id"] = s.id
@@ -589,17 +616,42 @@ func (r *pluginAgentRun) execute(ctx context.Context, d *cathedralDaemon, in plu
 			if r.status == "cancelled" {
 				event["session_alive"] = true
 			}
-			ttl := 30 * time.Minute
+			ttl = 30 * time.Minute
 			if in.Session.TTL > 0 {
 				ttl = time.Duration(min(in.Session.TTL, 3600000)) * time.Millisecond
 			}
 			s.expires = time.Now().Add(ttl)
+			if persistNative {
+				persistSnap = s.cloneForStore()
+			}
+		}
+		if persistNative {
+			// Persist/delete before releasing s.busy or emitting the final event so
+			// an immediate plugin/daemon restart always sees the committed state,
+			// without holding reg.mu during SQLite I/O.
+			r.mu.Unlock()
+			reg.mu.Unlock()
+			if keepAlive && persistSnap != nil {
+				_ = d.store.savePluginAgentSession(scope, persistSnap)
+			} else {
+				_ = d.store.deletePluginAgentSession(scope)
+			}
+			reg.mu.Lock()
+			r.mu.Lock()
+		}
+		s.busy = false
+		if keepAlive && reg.sessions[scope] == s {
 			time.AfterFunc(ttl, func() {
+				var expiredNative bool
 				reg.mu.Lock()
-				defer reg.mu.Unlock()
 				if reg.sessions[scope] == s && !s.busy && !time.Now().Before(s.expires) {
 					delete(reg.sessions, scope)
+					expiredNative = s.native
 					reg.retire(s)
+				}
+				reg.mu.Unlock()
+				if expiredNative && d.store != nil {
+					_ = d.store.deletePluginAgentSession(scope)
 				}
 			})
 		} else {
@@ -647,21 +699,38 @@ func (reg *pluginAgentRegistry) stop(plugin string) {
 	}
 }
 
-func (r *pluginAgentRun) runNative(ctx context.Context, d *cathedralDaemon, in pluginAgentRequest, scopeRT pluginScopeRuntime) (string, error) {
+func (r *pluginAgentRun) runNative(ctx context.Context, d *cathedralDaemon, in pluginAgentRequest, s *pluginAgentSession, scopeRT pluginScopeRuntime) (string, error) {
 	if err := d.validateSessionModel(ctx, in.Provider, in.Model); err != nil {
 		return "", errors.New("MODEL_UNAVAILABLE")
 	}
-	system := in.Input.System
-	for _, b := range in.Input.Context {
-		system += "\n" + b.Kind + "\n" + b.Text
+	var system string
+	if s != nil && in.Input.Mode == "delta" {
+		system = s.system
+		if in.Input.System != "" {
+			system += in.Input.System
+		}
+	} else {
+		system = in.Input.System
+		for _, b := range in.Input.Context {
+			system += "\n" + b.Kind + "\n" + b.Text
+		}
 	}
 	ctx = withCodexTurn(ctx)
 	var routeID string
 	if in.Provider == "openai-codex" {
-		routeID = codexRoutingID("plugin-run", r.id)
+		if s != nil && s.id != "" {
+			routeID = codexRoutingID("plugin-session", s.id)
+		} else {
+			routeID = codexRoutingID("plugin-run", r.id)
+		}
 		ctx = context.WithValue(ctx, codexScopeKey{}, firstNonEmpty(scopeRT.ScopeID, routeID))
+	} else if s != nil && s.id != "" {
+		routeID = s.id
 	}
 	var history []messageRecord
+	if s != nil && in.Input.Mode == "delta" {
+		history = append(history, s.history...)
+	}
 	for _, m := range in.Input.Messages {
 		rec := messageRecord{Author: m.Role, Content: m.Content}
 		if len(m.Images) > 0 {
@@ -733,6 +802,13 @@ func (r *pluginAgentRun) runNative(ctx context.Context, d *cathedralDaemon, in p
 			return "", errors.New("TOOL_LOOP_DETECTED")
 		}
 		if guard.final || len(calls) == 0 {
+			if s != nil {
+				if in.Input.Mode == "snapshot" {
+					s.system = system
+				}
+				history = append(history, messageRecord{ID: newID("msg"), Author: "assistant", Content: content})
+				s.history = history
+			}
 			return content, nil
 		}
 		row := messageRecord{ID: newID("step"), Author: "assistant", Thinking: thought, Content: content}
@@ -881,6 +957,16 @@ func (d pluginACPDialect) launch(provider, dir string) (acpLaunchSpec, error) {
 	}
 	return spec, nil
 }
+func (s *pluginAgentSession) isAlive() bool {
+	if s == nil {
+		return false
+	}
+	if s.native {
+		return true
+	}
+	return s.acp.isAlive()
+}
+
 func (s *pluginAgentSession) close() {
 	if s.acp != nil {
 		s.acp.close()
@@ -888,6 +974,7 @@ func (s *pluginAgentSession) close() {
 	if s.dir != "" {
 		_ = os.RemoveAll(s.dir)
 	}
+	s.history = nil
 }
 
 func pluginACPPrompt(ctx context.Context, s *agyACPSession, bridge *pluginAgentBridge, params map[string]any, update func(map[string]any), onDenied func()) (map[string]any, bool, error) {
@@ -1245,12 +1332,197 @@ func (in pluginAgentRequest) schemas() []mcpToolSchema {
 	}
 	return tools
 }
+func sameToolSchemas(a, b []mcpToolSchema) bool {
+	if len(a) == 0 && len(b) == 0 {
+		return true
+	}
+	if len(a) != len(b) {
+		return false
+	}
+	aj, errA := json.Marshal(a)
+	bj, errB := json.Marshal(b)
+	return errA == nil && errB == nil && bytes.Equal(aj, bj)
+}
+
+func (s *pluginAgentSession) cloneForStore() *pluginAgentSession {
+	if s == nil {
+		return nil
+	}
+	cp := *s
+	cp.hostTools = append([]string(nil), s.hostTools...)
+	cp.mcpServers = append([]string(nil), s.mcpServers...)
+	cp.pluginTools = append([]mcpToolSchema(nil), s.pluginTools...)
+	cp.history = append([]messageRecord(nil), s.history...)
+	return &cp
+}
+
+type persistedPluginAgentHistory struct {
+	Messages    []messageRecord   `json:"messages"`
+	InlinePaths map[string]string `json:"inline_paths,omitempty"`
+}
+
+func (s *sqliteStore) ensurePluginAgentSessionsSchema() error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	if _, err := s.db.Exec(pluginAgentSessionsDDL); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(pluginAgentSessionsIndexDDL)
+	return err
+}
+
+func (s *sqliteStore) savePluginAgentSession(scope pluginAgentScope, sess *pluginAgentSession) error {
+	if s == nil || s.db == nil || sess == nil || !sess.native {
+		return nil
+	}
+	hostJSON, err := json.Marshal(sess.hostTools)
+	if err != nil {
+		return err
+	}
+	mcpJSON, err := json.Marshal(sess.mcpServers)
+	if err != nil {
+		return err
+	}
+	toolsJSON, err := json.Marshal(sess.pluginTools)
+	if err != nil {
+		return err
+	}
+	var inlinePaths map[string]string
+	for _, m := range sess.history {
+		for _, att := range m.Attachments {
+			if att.ID != "" && att.inlinePath != "" {
+				if inlinePaths == nil {
+					inlinePaths = make(map[string]string)
+				}
+				inlinePaths[att.ID] = att.inlinePath
+			}
+		}
+	}
+	histJSON, err := json.Marshal(persistedPluginAgentHistory{
+		Messages:    sess.history,
+		InlinePaths: inlinePaths,
+	})
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	_, err = s.db.Exec(
+		`INSERT INTO plugin_agent_sessions(
+			project_id, plugin_id, scope_key, session_id, provider, model,
+			revision, scope_id, grants_version,
+			host_tools_json, mcp_servers_json, plugin_tools_json,
+			system_prompt, history_json, expires_at_ms, updated_at
+		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(project_id, plugin_id, scope_key) DO UPDATE SET
+			session_id = excluded.session_id,
+			provider = excluded.provider,
+			model = excluded.model,
+			revision = excluded.revision,
+			scope_id = excluded.scope_id,
+			grants_version = excluded.grants_version,
+			host_tools_json = excluded.host_tools_json,
+			mcp_servers_json = excluded.mcp_servers_json,
+			plugin_tools_json = excluded.plugin_tools_json,
+			system_prompt = excluded.system_prompt,
+			history_json = excluded.history_json,
+			expires_at_ms = excluded.expires_at_ms,
+			updated_at = excluded.updated_at`,
+		scope.project, scope.plugin, scope.key,
+		sess.id, sess.provider, sess.model,
+		sess.revision, sess.scopeID, sess.grantsVersion,
+		string(hostJSON), string(mcpJSON), string(toolsJSON),
+		sess.system, string(histJSON), sess.expires.UnixMilli(), now.Format(time.RFC3339Nano),
+	)
+	if err == nil {
+		_, _ = s.db.Exec("DELETE FROM plugin_agent_sessions WHERE expires_at_ms <= ?", now.UnixMilli())
+	}
+	return err
+}
+
+func (s *sqliteStore) loadPluginAgentSession(scope pluginAgentScope) (*pluginAgentSession, error) {
+	if s == nil || s.db == nil {
+		return nil, nil
+	}
+	var (
+		sess                         pluginAgentSession
+		hostJSON, mcpJSON, toolsJSON string
+		histJSON                     string
+		expiresAtMs                  int64
+	)
+	err := s.db.QueryRow(
+		`SELECT session_id, provider, model, revision, scope_id, grants_version,
+			host_tools_json, mcp_servers_json, plugin_tools_json,
+			system_prompt, history_json, expires_at_ms
+		FROM plugin_agent_sessions
+		WHERE project_id = ? AND plugin_id = ? AND scope_key = ?`,
+		scope.project, scope.plugin, scope.key,
+	).Scan(
+		&sess.id, &sess.provider, &sess.model, &sess.revision, &sess.scopeID, &sess.grantsVersion,
+		&hostJSON, &mcpJSON, &toolsJSON,
+		&sess.system, &histJSON, &expiresAtMs,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	expires := time.UnixMilli(expiresAtMs)
+	if !expires.After(time.Now()) {
+		_ = s.deletePluginAgentSession(scope)
+		return nil, nil
+	}
+	sess.native = true
+	sess.expires = expires
+	if hostJSON != "" {
+		_ = json.Unmarshal([]byte(hostJSON), &sess.hostTools)
+	}
+	if mcpJSON != "" {
+		_ = json.Unmarshal([]byte(mcpJSON), &sess.mcpServers)
+	}
+	if toolsJSON != "" {
+		_ = json.Unmarshal([]byte(toolsJSON), &sess.pluginTools)
+	}
+	if histJSON != "" {
+		var h persistedPluginAgentHistory
+		if err := json.Unmarshal([]byte(histJSON), &h); err != nil {
+			return nil, err
+		}
+		if len(h.InlinePaths) > 0 {
+			for i := range h.Messages {
+				for j := range h.Messages[i].Attachments {
+					if p, ok := h.InlinePaths[h.Messages[i].Attachments[j].ID]; ok {
+						h.Messages[i].Attachments[j].inlinePath = p
+					}
+				}
+			}
+		}
+		sess.history = h.Messages
+	}
+	return &sess, nil
+}
+
+func (s *sqliteStore) deletePluginAgentSession(scope pluginAgentScope) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	_, err := s.db.Exec(
+		"DELETE FROM plugin_agent_sessions WHERE project_id = ? AND plugin_id = ? AND scope_key = ?",
+		scope.project, scope.plugin, scope.key,
+	)
+	return err
+}
+
 func (s *pluginAgentSession) sameTools(in pluginAgentRequest) bool {
 	if s.scopeID != strings.TrimSpace(in.ScopeID) {
 		return false
 	}
-	if !reflect.DeepEqual(s.hostTools, in.HostTools) || !reflect.DeepEqual(s.mcpServers, in.MCPServers) {
+	if !sameStringSlice(s.hostTools, in.HostTools) || !sameStringSlice(s.mcpServers, in.MCPServers) {
 		return false
+	}
+	if s.native {
+		return sameToolSchemas(s.pluginTools, in.schemas())
 	}
 	if s.bridge == nil {
 		return len(in.Tools) == 0 && len(in.HostTools) == 0
