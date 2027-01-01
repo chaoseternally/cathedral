@@ -212,6 +212,9 @@ const btwReady = computed(() => {
   const question = parseBtwCommand(draft.value);
   return question !== null && question !== '';
 });
+const hasComposerContent = computed(
+  () => draft.value.trim().length > 0 || texts.value.length > 0 || hasImages.value || btwReady.value,
+);
 const canSteer = computed(() => isStreaming.value && (canSend.value || btwReady.value));
 const idleDisabled = computed(() => !(canSend.value || btwReady.value) || idleSending.value);
 
@@ -1621,47 +1624,30 @@ function compact() {
             </Teleport>
           </div>
           <div class="composer-submit">
-            <template v-if="isStreaming">
-              <CatButton
-                variant="primary"
-                size="sm"
-                icon-only
-                :disabled="!canSteer"
-                :title="
-                  btwReady
-                    ? t('sideQuestionBtwEnter')
-                    : canSteer
-                      ? t('addToQueueEnter')
-                      : sendBlockReason || t('nothingToSend')
-                "
-                :aria-label="t('addToQueue')"
-                @click="submit"
-              >
-                <CatIcon name="send" :size="15" />
-              </CatButton>
-              <CatButton
-                variant="danger"
-                size="sm"
-                icon-only
-                :title="t('stopActiveTurn')"
-                :aria-label="t('stopAction')"
-                @click="cancelTurn"
-              >
-                <CatIcon name="stop" :size="13" />
-              </CatButton>
-            </template>
             <CatButton
-              v-else
-              variant="primary"
+              :variant="isStreaming && !hasComposerContent ? 'danger' : 'primary'"
               size="sm"
               icon-only
-              :disabled="idleDisabled"
-              :loading="idleSending"
-              :title="btwReady ? t('sideQuestionBtwEnter') : sendBlockReason || t('sendEnter')"
-              :aria-label="t('send')"
-              @click="submit"
+              :disabled="isStreaming ? (hasComposerContent ? !canSteer : false) : idleDisabled"
+              :loading="!isStreaming && idleSending"
+              :title="
+                isStreaming && !hasComposerContent
+                  ? t('stopActiveTurn')
+                  : isStreaming
+                    ? canSteer
+                      ? btwReady
+                        ? t('sideQuestionBtwEnter')
+                        : t('addToQueueEnter')
+                      : sendBlockReason || t('nothingToSend')
+                    : btwReady
+                      ? t('sideQuestionBtwEnter')
+                      : sendBlockReason || t('sendEnter')
+              "
+              :aria-label="isStreaming && !hasComposerContent ? t('stopAction') : isStreaming ? t('addToQueue') : t('send')"
+              @click="isStreaming && !hasComposerContent ? cancelTurn() : submit()"
             >
-              <CatIcon v-if="!idleSending" name="send" :size="15" />
+              <CatIcon v-if="isStreaming && !hasComposerContent" name="stop" :size="13" />
+              <CatIcon v-else-if="!idleSending" name="send" :size="15" />
             </CatButton>
           </div>
         </div>
