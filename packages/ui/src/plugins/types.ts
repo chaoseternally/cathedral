@@ -141,6 +141,24 @@ export interface PluginVue {
   nextTick: typeof nextTick;
 }
 
+/** Cathedral design-system primitives exposed to UI plugins. */
+export interface PluginUiComponents {
+  CatBadge: Component;
+  CatButton: Component;
+  CatCallout: Component;
+  CatCard: Component;
+  CatEmptyState: Component;
+  CatIcon: Component;
+  CatInput: Component;
+  CatKbd: Component;
+  CatModal: Component;
+  CatSelect: Component;
+  CatSkeleton: Component;
+  CatSwitch: Component;
+  CatTabs: Component;
+  CatTextarea: Component;
+}
+
 /** A namespaced WS event delivered to a plugin: `plugin:<id>:<event>`. */
 export interface PluginEvent<T = unknown> {
   type: string;
@@ -199,6 +217,8 @@ export interface CathedralUiApi {
   projectId: string;
   workspace: WorkspaceContext;
   vue: PluginVue;
+  /** Cathedral design-system primitives (`CatButton`, `CatSelect`, `CatBadge`, ...). */
+  components: Readonly<Partial<PluginUiComponents>>;
   /** Bumped after every plugin sync; prompt templates watch it. */
   pluginsVersion: Ref<number>;
   /** Calls this plugin's backend route under its fixed plugin/project identity. */

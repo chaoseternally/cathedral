@@ -33,6 +33,7 @@ import type {
   MessageRendererContribution,
   OverrideConflict,
   PluginEvent,
+  PluginUiComponents,
   PluginVue,
   SettingsSectionContribution,
   SidebarPanelContribution,
@@ -141,8 +142,16 @@ const vue: PluginVue = {
 export function createPluginHost(
   workspace: WorkspaceContext,
   backend?: PluginBackend,
+  uiComponents: Partial<PluginUiComponents> = {},
 ): PluginHost {
   let seq = 0;
+  const exposedComponents: Partial<PluginUiComponents> = {};
+  for (const [key, comp] of Object.entries(uiComponents)) {
+    if (comp) {
+      exposedComponents[key as keyof PluginUiComponents] = markRaw(comp);
+    }
+  }
+  const pluginComponents = Object.freeze(exposedComponents);
   const components = shallowRef<ComponentRegistration[]>([]);
   const activityItems = shallowRef<SlotEntry<ActivityItemContribution>[]>([]);
   const sidebarPanels = shallowRef<SlotEntry<SidebarPanelContribution>[]>([]);
@@ -404,6 +413,7 @@ export function createPluginHost(
     projectId,
     workspace,
     vue,
+    components: pluginComponents,
     pluginsVersion,
     callBackend: (path, init) =>
       backend

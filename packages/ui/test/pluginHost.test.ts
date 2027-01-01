@@ -360,3 +360,19 @@ test('actions stay inert on a workspace without session state', async () => {
   api.tabs.close('anything');
   await assert.rejects(() => api.composer.send('hi'), /no active session/);
 });
+
+test('api.components exposes frozen design-system primitives when provided', () => {
+  const FakeButton = { name: 'FakeButton' };
+  const FakeBadge = { name: 'FakeBadge' };
+  const host = createPluginHost({} as WorkspaceContext, undefined, {
+    CatButton: FakeButton,
+    CatBadge: FakeBadge,
+  });
+  const api = host.createApi('demo');
+  assert.equal(api.components.CatButton, FakeButton);
+  assert.equal(api.components.CatBadge, FakeBadge);
+  assert.equal(Object.isFrozen(api.components), true);
+
+  const emptyApi = createPluginHost({} as WorkspaceContext).createApi('demo');
+  assert.deepEqual(emptyApi.components, {});
+});

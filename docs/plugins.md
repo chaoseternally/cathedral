@@ -133,7 +133,7 @@ Declare typed fields in `contributes.settings` to get an auto-generated form in 
 
 Your `entry` ESM module exports `activate(api)` and optional `deactivate()`. Every `register*` method returns a `Disposer` automatically cleaned up on deactivation or project switch.
 
-External ESM plugins cannot `import` from `'vue'` directly (there is no runtime import map); use `api.vue` (`h`, `defineComponent`, `ref`, `shallowRef`, `computed`, `watch`, `onMounted`, `onUnmounted`, `markRaw`, `nextTick`).
+External ESM plugins cannot `import` from `'vue'` directly (there is no runtime import map); use `api.vue` (`h`, `defineComponent`, `ref`, `shallowRef`, `computed`, `watch`, `onMounted`, `onUnmounted`, `markRaw`, `nextTick`) and `api.components` (`CatBadge`, `CatButton`, `CatCallout`, `CatCard`, `CatEmptyState`, `CatIcon`, `CatInput`, `CatKbd`, `CatModal`, `CatSelect`, `CatSkeleton`, `CatSwitch`, `CatTabs`, `CatTextarea`).
 
 ### `CathedralUiApi` Surface
 - **Localization** — During activation, call `api.i18n.register({ en: { save: "Save" }, ru: { save: "Сохранить" } })`. Each activation has its own catalog. Calling `register` again replaces it. Read `api.i18n.t("save")` inside a render function or computed value to follow language changes. Unknown keys return the key. The read-only ref `api.i18n.locale` exposes the active language.

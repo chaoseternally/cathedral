@@ -23,6 +23,22 @@ import ChatMessage from './panes/ChatMessage.vue';
 import PluginAskModal from './components/PluginAskModal.vue';
 import ScopeGrantModal from './components/ScopeGrantModal.vue';
 import { DiffReview } from './lazy';
+import {
+  CatBadge,
+  CatButton,
+  CatCallout,
+  CatCard,
+  CatEmptyState,
+  CatIcon,
+  CatInput,
+  CatKbd,
+  CatModal,
+  CatSelect,
+  CatSkeleton,
+  CatSwitch,
+  CatTabs,
+  CatTextarea,
+} from './ui';
 
 const workspace = createWorkspace();
 provideWorkspace(workspace);
@@ -31,8 +47,25 @@ provide(terminalFocusKey, workspace.terminalFocus);
 provide(terminalSlotsKey, workspace.terminalSlots);
 provide(terminalAppearanceKey, workspace.terminalConfigOptions);
 
-const pluginHost = createPluginHost(workspace, (pluginId, projectId, path, init) =>
-  callPluginApi(pluginId, path, init, projectId),
+const pluginHost = createPluginHost(
+  workspace,
+  (pluginId, projectId, path, init) => callPluginApi(pluginId, path, init, projectId),
+  {
+    CatBadge,
+    CatButton,
+    CatCallout,
+    CatCard,
+    CatEmptyState,
+    CatIcon,
+    CatInput,
+    CatKbd,
+    CatModal,
+    CatSelect,
+    CatSkeleton,
+    CatSwitch,
+    CatTabs,
+    CatTextarea,
+  },
 );
 providePluginHost(pluginHost);
 workspace.setPluginEventSink((event) => pluginHost.dispatchPluginEvent(event));
