@@ -120,6 +120,7 @@ done
 	start := make(chan struct{})
 	var wg sync.WaitGroup
 	sessions := make([]*agyACPSession, workers)
+	acquisitions := make([]acpAcquisition, workers)
 	errs := make([]error, workers)
 	for i := 0; i < workers; i++ {
 		wg.Add(1)
@@ -128,7 +129,7 @@ done
 			<-start
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			sessions[i], _, errs[i] = d.getOrCreateACPSession(ctx, "wave2-acp", "ses_wave2", false)
+			sessions[i], acquisitions[i], errs[i] = d.getOrCreateACPSession(ctx, "wave2-acp", "ses_wave2", false)
 		}(i)
 	}
 	close(start)
@@ -144,12 +145,31 @@ done
 			t.Fatalf("worker %d got session %p, want shared %p", i, sessions[i], sessions[0])
 		}
 	}
+	starts := 0
+	for _, a := range acquisitions {
+		switch a.process {
+		case "started":
+			starts++
+		case "reused":
+		default:
+			t.Fatalf("unexpected acquisition: %+v", a)
+		}
+	}
+	if starts != 1 {
+		t.Fatalf("acquisitions: %+v", acquisitions)
+	}
 	raw, err := os.ReadFile(launchLog)
 	if err != nil {
 		t.Fatalf("read launch log: %v", err)
 	}
 	if got := len(strings.Fields(string(raw))); got != 1 {
 		t.Fatalf("ACP launches = %d (%q), want exactly 1", got, string(raw))
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, a, err := d.getOrCreateACPSession(ctx, "wave2-acp", "ses_wave2", true)
+	if err != nil || a.process != "restarted" || a.resumed {
+		t.Fatalf("forced replacement: %+v %v", a, err)
 	}
 }
 

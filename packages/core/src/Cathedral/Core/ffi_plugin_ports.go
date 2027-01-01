@@ -17,13 +17,6 @@ func ffiBroadcastContextCompacted(_ *flickrt.Fiber, daemonVal, dataVal flickrt.V
 	autoVal := rec.Get("auto")
 	summaryVal := rec.Get("summary")
 	coveredVal := rec.Get("covered_through_id")
-	takeDaemon(daemonVal).hub.broadcast(map[string]any{
-		"type":               "context_compacted",
-		"session_id":         flickrt.AsString(sessionVal),
-		"compacted_count":    int(flickrt.AsInt(countVal)),
-		"auto":               flickrt.AsBool(autoVal),
-		"summary":            strings.TrimSpace(flickrt.AsString(summaryVal)),
-		"covered_through_id": flickrt.AsString(coveredVal),
-	})
+	takeDaemon(daemonVal).broadcastCompacted(flickrt.AsString(sessionVal), int(flickrt.AsInt(countVal)), flickrt.AsBool(autoVal), strings.TrimSpace(flickrt.AsString(summaryVal)), flickrt.AsString(coveredVal))
 	return flickrt.Unit
 }

@@ -65,6 +65,7 @@ func (d *cathedralDaemon) nativeStep(ctx context.Context, sessionID, provider, m
 }
 
 type llmStepData struct {
+	Acquisition  acpAcquisition
 	Thinking     string
 	Content      string
 	Calls        []openAIToolCall
@@ -392,6 +393,7 @@ func (d *cathedralDaemon) llmStep(ctx context.Context, sessionID, assistantID, p
 	} else if isACPProvider(provider) {
 		var res acpStreamResult
 		res, err = d.streamACP(ctx, provider, sessionID, assistantID, model, thinking, systemPrompt, history, onUsage, onThinking, onDelta)
+		out.Acquisition = res.Acquisition
 		out.Thinking = res.Thinking
 		out.Content = res.Content
 		out.ToolLogs = res.ToolLogs
@@ -742,9 +744,13 @@ func stepResultValue(step llmStepData) flickrt.Value {
 	if step.Cancelled && message == "" {
 		message = "context canceled"
 	}
+	var cached flickrt.Value = flickrt.None
+	if step.Usage.CacheReported || step.Usage.CacheReadTokens > 0 {
+		cached = flickrt.Some(int32(step.Usage.CacheReadTokens))
+	}
 	return flatRecord(
-		[]string{"thinking", "content", "tool_calls", "tool_logs", "parts", "input_tokens", "output_tokens", "cancelled", "message", "ttft_ms", "duration_ms"},
-		[]flickrt.Value{step.Thinking, step.Content, calls, toolLogs, parts, int32(step.Usage.InputTokens), int32(step.Usage.OutputTokens), step.Cancelled, message, int32(step.TtftMs), int32(step.DurationMs)},
+		[]string{"cache_read_tokens", "acp_process", "acp_resumed", "thinking", "content", "tool_calls", "tool_logs", "parts", "input_tokens", "output_tokens", "cancelled", "message", "ttft_ms", "duration_ms"},
+		[]flickrt.Value{cached, step.Acquisition.process, step.Acquisition.resumed, step.Thinking, step.Content, calls, toolLogs, parts, int32(step.Usage.InputTokens), int32(step.Usage.OutputTokens), step.Cancelled, message, int32(step.TtftMs), int32(step.DurationMs)},
 	)
 }
 

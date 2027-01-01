@@ -15,10 +15,11 @@ import (
 )
 
 type acpStreamResult struct {
-	Thinking string
-	Content  string
-	ToolLogs []toolCallLog
-	Parts    []messagePartRecord
+	Acquisition acpAcquisition
+	Thinking    string
+	Content     string
+	ToolLogs    []toolCallLog
+	Parts       []messagePartRecord
 }
 
 // Rune budgets of the ACP context prefix. The whole prefix is bounded because
@@ -550,7 +551,7 @@ func (d *cathedralDaemon) streamACP(
 	onUsage func(providerUsage),
 	onThinking func(string),
 	onDelta func(string),
-) (acpStreamResult, error) {
+) (result acpStreamResult, streamErr error) {
 	if onUsage == nil {
 		onUsage = func(providerUsage) {}
 	}
@@ -604,10 +605,11 @@ func (d *cathedralDaemon) streamACP(
 	forceNew := acpForceNew(history, watermark, savedACPID)
 
 	var s *agyACPSession
-	var reused bool
+	var acquisition acpAcquisition
+	defer func() { result.Acquisition = acquisition }()
 	var err error
 	if persistent {
-		s, reused, err = d.getOrCreateACPSession(ctx, provider, sessionID, forceNew)
+		s, acquisition, err = d.getOrCreateACPSession(ctx, provider, sessionID, forceNew)
 		if err != nil {
 			return acpStreamResult{}, err
 		}
@@ -624,7 +626,7 @@ func (d *cathedralDaemon) streamACP(
 		s.mu.Unlock()
 		d.evictACPSession(sessionID, s)
 		s.close()
-		s, reused, err = d.getOrCreateACPSession(ctx, provider, sessionID, forceNew)
+		s, acquisition, err = d.getOrCreateACPSession(ctx, provider, sessionID, forceNew)
 		if err != nil {
 			return acpStreamResult{}, err
 		}
@@ -634,7 +636,7 @@ func (d *cathedralDaemon) streamACP(
 	// The idle reaper counts from the end of the turn, not its start.
 	defer func() { s.touch() }()
 
-	prefix := d.buildACPContextPrompt(sessionID, systemPrompt, history, watermark, reused)
+	prefix := d.buildACPContextPrompt(sessionID, systemPrompt, history, watermark, acquisition.warm)
 	contextPrefix := prefix.Text
 	// The turn's own skills travel with the request. When the prefix already
 	// carries the system prompt they are inside it; a watermark-based delta
@@ -1541,11 +1543,13 @@ func (d *cathedralDaemon) finalizeSyntheticLocked(s *agyACPSession, st *acpSynth
 		d.hub.broadcast(map[string]any{"type": "turn_done", "session_id": st.sessionID, "cancelled": cancelled, "message": final})
 	}
 	if payload, err := json.Marshal(map[string]any{
-		"session_id":        st.sessionID,
-		"workspace":         d.workspaceForSession(st.sessionID),
-		"provider":          st.provider,
-		"model":             st.model,
-		"cancelled":         cancelled,
+		"session_id": st.sessionID,
+		"workspace":  d.workspaceForSession(st.sessionID),
+		"provider":   st.provider,
+		"model":      st.model,
+		"cancelled":  cancelled,
+		"turn_id":    st.assistantID, "status": final.Status, "steps": []any{},
+		"duration_ms": final.DurationMs, "ttft_ms": final.TtftMs, "cache_read_tokens": nil,
 		"assistant_content": content,
 		"tool_calls_count":  len(logs),
 	}); err == nil {

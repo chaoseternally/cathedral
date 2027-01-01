@@ -86,7 +86,28 @@ type alias CompactPayload = {
   auto : Bool
 } deriving Schema
 
+type alias TurnStep = {
+  step : Int
+  status : String
+  input_tokens : Int
+  output_tokens : Int
+  cache_read_tokens : Option Int
+  ttft_ms : Int
+  duration_ms : Int
+  tool_calls_count : Int
+  acp_process : String
+  acp_resumed : Bool
+} deriving Schema
+
 type alias TurnEndPayload = {
+  turn_id : String
+  status : String
+  steps : List TurnStep
+  input_tokens : Int
+  output_tokens : Int
+  cache_read_tokens : Option Int
+  duration_ms : Int
+  ttft_ms : Int
   session_id : String
   workspace : String
   provider : String

@@ -421,6 +421,9 @@ type alias LlmToolCall = { id : String; name : String; arguments : String }
   deriving Schema
 
 type alias LlmStepResult = {
+  cache_read_tokens : Option Int
+  acp_process : String
+  acp_resumed : Bool
   thinking : String
   content : String
   tool_calls : List LlmToolCall

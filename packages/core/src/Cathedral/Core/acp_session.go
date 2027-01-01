@@ -803,40 +803,47 @@ func (d *cathedralDaemon) lockACPSessionStart(ctx context.Context, sessionID str
 	}
 }
 
-func (d *cathedralDaemon) getOrCreateACPSession(ctx context.Context, provider, sessionID string, forceNew bool) (*agyACPSession, bool, error) {
+type acpAcquisition struct {
+	process       string
+	warm, resumed bool
+}
+
+func (d *cathedralDaemon) getOrCreateACPSession(ctx context.Context, provider, sessionID string, forceNew bool) (*agyACPSession, acpAcquisition, error) {
 	release, err := d.lockACPSessionStart(ctx, sessionID)
 	if err != nil {
-		return nil, false, err
+		return nil, acpAcquisition{}, err
 	}
 	defer release()
 	return d.getOrCreateACPSessionLocked(ctx, provider, sessionID, forceNew)
 }
 
-func (d *cathedralDaemon) getOrCreateACPSessionLocked(ctx context.Context, provider, sessionID string, forceNew bool) (*agyACPSession, bool, error) {
+func (d *cathedralDaemon) getOrCreateACPSessionLocked(ctx context.Context, provider, sessionID string, forceNew bool) (*agyACPSession, acpAcquisition, error) {
 	if _, ok := d.pluginACPProvider(provider); !ok {
-		return nil, false, errors.New("unknown ACP provider")
+		return nil, acpAcquisition{}, errors.New("unknown ACP provider")
 	}
 	workspaceDir := d.workspaceForSession(sessionID)
+	replacing := false
 	d.acpMu.Lock()
 	if existing, ok := d.acpSessions[sessionID]; ok {
 		if !forceNew && existing.provider == provider && existing.workspaceDir == workspaceDir && existing.isAlive() {
 			reused := existing.loaded || existing.prompted
 			d.acpMu.Unlock()
 			d.bindIdleSession(existing, sessionID)
-			return existing, reused, nil
+			return existing, acpAcquisition{process: "reused", warm: reused}, nil
 		}
 		if existing.provider != provider || existing.workspaceDir != workspaceDir {
 			forceNew = true
 		}
+		replacing = true
 		delete(d.acpSessions, sessionID)
 		go existing.close()
 	}
 	d.acpMu.Unlock()
 
-	savedACPID := ""
-	if !forceNew {
-		savedACPID = d.store.getSessionACPID(sessionID)
-	} else {
+	savedACPID := d.store.getSessionACPID(sessionID)
+	replacing = replacing || savedACPID != ""
+	if forceNew {
+		savedACPID = ""
 		_ = d.store.resetSessionACP(sessionID)
 	}
 	var (
@@ -860,7 +867,7 @@ func (d *cathedralDaemon) getOrCreateACPSessionLocked(ctx context.Context, provi
 		if mcpRevoke != nil {
 			mcpRevoke()
 		}
-		return nil, false, err
+		return nil, acpAcquisition{}, err
 	}
 	d.recordACPAuth(provider, nil)
 	_ = d.store.setSessionACPID(sessionID, s.acpSessionID)
@@ -874,14 +881,18 @@ func (d *cathedralDaemon) getOrCreateACPSessionLocked(ctx context.Context, provi
 		d.acpMu.Unlock()
 		s.close()
 		d.bindIdleSession(existing, sessionID)
-		return existing, reused, nil
+		return existing, acpAcquisition{process: "reused", warm: reused}, nil
 	}
 	d.acpSessions[sessionID] = s
 	reused := s.loaded
 	d.acpMu.Unlock()
 	d.bindIdleSession(s, sessionID)
 	d.broadcastACPControls(s, sessionID)
-	return s, reused, nil
+	process := "started"
+	if replacing {
+		process = "restarted"
+	}
+	return s, acpAcquisition{process: process, warm: reused, resumed: reused}, nil
 }
 
 func (d *cathedralDaemon) evictACPSession(sessionID string, target *agyACPSession) {

@@ -1532,15 +1532,20 @@ func (d *cathedralDaemon) compactSessionBranch(ctx context.Context, sess *sessio
 	// The last measured request described the pre-compaction context; the next
 	// turn will replace it with a fresh measurement.
 	_ = d.store.clearSessionUsage(sess.ID)
-	d.hub.broadcast(map[string]any{
-		"type":               "context_compacted",
-		"session_id":         sess.ID,
-		"compacted_count":    cutoff,
-		"auto":               auto,
-		"summary":            summaryText,
-		"covered_through_id": rec.CoveredThroughID,
-	})
+	d.broadcastCompacted(sess.ID, cutoff, auto, summaryText, rec.CoveredThroughID)
 	return rec, cutoff, nil
+}
+
+// Manual and idle compactions can finish outside a Flick turn. Use the same
+// pending lifecycle drain as synthetic ACP completions, without the summary.
+func (d *cathedralDaemon) broadcastCompacted(session string, count int, auto bool, summary, covered string) {
+	payload, err := json.Marshal(map[string]any{"event": "session/compacted", "session_id": session, "auto": auto, "compacted_count": count, "covered_through_id": covered, "at_ms": time.Now().UnixMilli()})
+	if err == nil && d.store != nil {
+		_ = d.store.enqueuePendingHook(session, string(payload))
+	}
+	d.hub.broadcast(map[string]any{
+		"type": "context_compacted", "session_id": session, "compacted_count": count, "auto": auto, "summary": summary, "covered_through_id": covered,
+	})
 }
 
 // ============================================================================

@@ -205,6 +205,7 @@ type sessionUsage struct {
 
 // providerUsage is one model request as the provider reported it.
 type providerUsage struct {
+	CacheReported   bool
 	InputTokens     int
 	OutputTokens    int
 	CacheReadTokens int
@@ -837,7 +838,7 @@ func (s *sqliteStore) updateMessageParent(id, parent string) error {
 	return err
 }
 
-// pendingHook is one queued turn_end hook payload: a synthetic ACP turn is
+// pendingHook is a synthetic ACP turn or compaction completion payload
 // finalized in Go, which cannot run Flick's HookRuntime, so the completion
 // is queued here and drained by Flick (which owns rule matching/logging).
 type pendingHook struct {
@@ -863,7 +864,7 @@ func (s *sqliteStore) ensurePendingHooksSchema() error {
 	return s.pendingHooksErr
 }
 
-// enqueuePendingHook stores one turn_end payload for Flick to fire. The
+// enqueuePendingHook stores one lifecycle payload for Flick to fire. The
 // table is created lazily so no schema migration is needed for the queue.
 func (s *sqliteStore) enqueuePendingHook(sessionID, payload string) error {
 	if err := s.ensurePendingHooksSchema(); err != nil {

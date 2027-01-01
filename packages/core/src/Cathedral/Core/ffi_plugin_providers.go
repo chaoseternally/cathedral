@@ -346,7 +346,7 @@ type pluginRPCCompleteResponse struct {
 	ToolCalls       []pluginRPCToolCall `json:"tool_calls"`
 	InputTokens     int                 `json:"input_tokens"`
 	OutputTokens    int                 `json:"output_tokens"`
-	CacheReadTokens int                 `json:"cache_read_tokens"`
+	CacheReadTokens *int                `json:"cache_read_tokens"`
 }
 
 // runPluginLLMCompleteStep runs one completion turn through a custom `rpc`
@@ -394,11 +394,16 @@ func (d *cathedralDaemon) runPluginLLMCompleteStep(
 	}
 	stream.emit(final)
 	resp.Thinking, resp.Content = stream.thinking.String(), stream.content.String()
-	if onUsage != nil && (resp.InputTokens > 0 || resp.OutputTokens > 0 || resp.CacheReadTokens > 0) {
+	if onUsage != nil && (resp.InputTokens > 0 || resp.OutputTokens > 0 || resp.CacheReadTokens != nil) {
+		var cached int
+		if resp.CacheReadTokens != nil {
+			cached = *resp.CacheReadTokens
+		}
 		onUsage(providerUsage{
 			InputTokens:     resp.InputTokens,
 			OutputTokens:    resp.OutputTokens,
-			CacheReadTokens: resp.CacheReadTokens,
+			CacheReadTokens: cached,
+			CacheReported:   resp.CacheReadTokens != nil,
 		})
 	}
 	calls := make([]openAIToolCall, 0, len(resp.ToolCalls))

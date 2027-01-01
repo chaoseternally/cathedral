@@ -9,6 +9,15 @@ let extract_state fold_json =
   Option.with_default "" (JsonObject.raw_field "state" (JsonObject.fields fold_json))
 
 suite "LlmProtocol" {
+  test "cache counters preserve explicit zero, missing and hits" {
+    let missing = Llm.chat_usage_from [("usage", r#"{"prompt_tokens":10}"#)]
+    let zero = Llm.chat_usage_from [("usage", r#"{"prompt_tokens":10,"prompt_cache_hit_tokens":0}"#)]
+    let hit = Llm.responses_usage_from [("response", r#"{"usage":{"input_tokens":10,"input_tokens_details":{"cached_tokens":8}}}"#)]
+    expect (Option.map .cache_read_tokens missing) |> to.equal (Some None)
+    expect (Option.map .cache_read_tokens zero) |> to.equal (Some (Some 0))
+    expect (Option.map .cache_read_tokens hit) |> to.equal (Some (Some 8))
+  }
+
   test "Responses stops at the step boundary, not the end of one tool item" {
     let item = Llm.fold_responses_sse "" "data: {\"type\":\"response.output_item.done\"}"
     let final = Llm.fold_responses_sse "" "data: {\"type\":\"response.completed\"}"

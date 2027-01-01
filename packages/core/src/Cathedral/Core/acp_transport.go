@@ -716,23 +716,35 @@ func extractACPUsage(m map[string]any) (providerUsage, int, bool) {
 		}
 		return 0
 	}
+	cacheFrom := func(obj map[string]any) (int, bool) {
+		keys := []string{"cachedReadTokens", "cachedTokens", "cached_tokens", "cacheReadTokens", "cache_read_tokens", "cacheReadInputTokens", "cache_read_input_tokens"}
+		if n := intFrom(obj, keys...); n > 0 {
+			return n, true
+		}
+		for _, key := range keys {
+			if obj[key] == 0 || obj[key] == float64(0) {
+				return 0, true
+			}
+		}
+		return 0, false
+	}
 	contextSize := intFrom(m, "size", "contextWindow", "contextLimit", "context_window", "context_limit", "maxTokens", "max_tokens")
 	if uObj, ok := m["usage"].(map[string]any); ok {
 		in := intFrom(uObj, "inputTokens", "input_tokens", "promptTokens", "prompt_tokens")
 		out := intFrom(uObj, "outputTokens", "output_tokens", "completionTokens", "completion_tokens")
-		cached := intFrom(uObj, "cachedReadTokens", "cachedTokens", "cached_tokens", "cacheReadTokens", "cache_read_tokens", "cacheReadInputTokens", "cache_read_input_tokens")
+		cached, reported := cacheFrom(uObj)
 		if contextSize == 0 {
 			contextSize = intFrom(uObj, "size", "contextWindow", "contextLimit", "context_window", "context_limit")
 		}
 		if in > 0 || out > 0 || contextSize > 0 {
-			return providerUsage{InputTokens: in, OutputTokens: out, CacheReadTokens: cached}, contextSize, in > 0 || out > 0
+			return providerUsage{InputTokens: in, OutputTokens: out, CacheReadTokens: cached, CacheReported: reported}, contextSize, in > 0 || out > 0
 		}
 	}
 	in := intFrom(m, "inputTokens", "input_tokens", "used")
 	out := intFrom(m, "outputTokens", "output_tokens")
-	cached := intFrom(m, "cachedReadTokens", "cachedTokens", "cached_tokens", "cacheReadTokens", "cache_read_tokens")
+	cached, reported := cacheFrom(m)
 	if in > 0 || out > 0 || contextSize > 0 {
-		return providerUsage{InputTokens: in, OutputTokens: out, CacheReadTokens: cached}, contextSize, in > 0 || out > 0
+		return providerUsage{InputTokens: in, OutputTokens: out, CacheReadTokens: cached, CacheReported: reported}, contextSize, in > 0 || out > 0
 	}
 	return providerUsage{}, 0, false
 }

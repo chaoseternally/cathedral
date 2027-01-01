@@ -14,3 +14,16 @@ func TestOpenCodeCachedReadTokens(t *testing.T) {
 		t.Fatal("lost larger usage update")
 	}
 }
+
+func TestACPCacheMissingVsZero(t *testing.T) {
+	usage := map[string]any{"inputTokens": 123}
+	u, _, _ := extractACPUsage(usage)
+	if u.CacheReported {
+		t.Fatal("missing cache counter reported")
+	}
+	usage["cachedReadTokens"] = float64(0)
+	u, _, _ = extractACPUsage(usage)
+	if !u.CacheReported || u.CacheReadTokens != 0 {
+		t.Fatal("explicit zero lost")
+	}
+}

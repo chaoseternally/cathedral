@@ -51,7 +51,7 @@ run_event :
   Hooks.ChainResult
 let run_event daemon data = PluginLifecycle.run_event daemon data
 
-/// Fires turn_end for synthetic ACP turns finalized in Go: their payloads
+/// Fires synthetic turn completions and successful compactions: their payloads
 /// were queued in the store at finalize time (Go cannot run this chain)
 /// and are drained here, at turn starts and at daemon startup.
 drain_pending_turn_end :
@@ -63,8 +63,13 @@ let drain_pending_turn_end daemon =
   let _ =
     List.map_effect
       (fun item ->
-        run_event daemon {
-          event = "turn_end"
+        let event =
+          if Hooks.payload_text "event" item.payload == "session/compacted" then
+            "session/compacted"
+          else
+            "turn/after"
+        PluginLifecycle.notify daemon {
+          event
           tool = ""
           session_id = item.session_id
           payload = item.payload

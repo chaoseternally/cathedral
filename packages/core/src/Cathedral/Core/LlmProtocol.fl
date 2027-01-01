@@ -1089,7 +1089,7 @@ type alias StreamDelta = { delta_kind : String; text : String }
 type alias StreamUsage = {
   input_tokens : Int
   output_tokens : Int
-  cache_read_tokens : Int
+  cache_read_tokens : Option Int
 } deriving Schema
 
 type alias StreamFold = {
@@ -1166,23 +1166,14 @@ let chat_usage_from fields =
     let input = first_nonzero [field_int "prompt_tokens" usage, field_int "input_tokens" usage]
     let output =
       first_nonzero [field_int "completion_tokens" usage, field_int "output_tokens" usage]
-    let cached =
-      first_nonzero [
-        field_int "prompt_cache_hit_tokens" usage,
-        field_int "cache_read_input_tokens" usage,
+    let counts =
+      List.filter_map identity [
+        JsonObject.int_field "prompt_cache_hit_tokens" usage,
+        JsonObject.int_field "cache_read_input_tokens" usage,
+        JsonObject.int_field "cached_tokens" (nested_fields "prompt_tokens_details" usage),
+        JsonObject.int_field "cached_tokens" (nested_fields "input_tokens_details" usage),
       ]
-    let cached =
-      if cached != 0 then
-        cached
-      else
-        let prompt_details = nested_fields "prompt_tokens_details" usage
-        let from_prompt =
-          JsonObject.int_field "cached_tokens" prompt_details |> Option.with_default 0
-        if from_prompt != 0 then
-          from_prompt
-        else
-          let input_details = nested_fields "input_tokens_details" usage
-          JsonObject.int_field "cached_tokens" input_details |> Option.with_default 0
+    let cached = if List.is_empty counts then None else Some (first_nonzero counts)
     if input > 0 || output > 0 then
       Some { input_tokens = input; output_tokens = output; cache_read_tokens = cached }
     else
@@ -1276,7 +1267,7 @@ let responses_usage_from fields =
   else
     let input = field_int "input_tokens" usage
     let output = field_int "output_tokens" usage
-    let cached = field_int "cached_tokens" (nested_fields "input_tokens_details" usage)
+    let cached = JsonObject.int_field "cached_tokens" (nested_fields "input_tokens_details" usage)
     if input > 0 || output > 0 then
       Some { input_tokens = input; output_tokens = output; cache_read_tokens = cached }
     else

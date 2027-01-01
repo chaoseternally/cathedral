@@ -93,9 +93,9 @@ type llmStreamDelta struct {
 }
 
 type llmStreamUsage struct {
-	InputTokens     int `json:"input_tokens"`
-	OutputTokens    int `json:"output_tokens"`
-	CacheReadTokens int `json:"cache_read_tokens"`
+	InputTokens     int  `json:"input_tokens"`
+	OutputTokens    int  `json:"output_tokens"`
+	CacheReadTokens *int `json:"cache_read_tokens"`
 }
 
 type llmStreamFold struct {
@@ -687,10 +687,15 @@ func applyLlmStreamFold(resultRaw string, stateJSON *string, onUsage func(provid
 		*stateJSON = string(res.State)
 	}
 	if res.Usage != nil {
+		var cached int
+		if res.Usage.CacheReadTokens != nil {
+			cached = *res.Usage.CacheReadTokens
+		}
 		onUsage(providerUsage{
 			InputTokens:     res.Usage.InputTokens,
 			OutputTokens:    res.Usage.OutputTokens,
-			CacheReadTokens: res.Usage.CacheReadTokens,
+			CacheReadTokens: cached,
+			CacheReported:   res.Usage.CacheReadTokens != nil,
 		})
 	}
 	for _, delta := range res.Deltas {
