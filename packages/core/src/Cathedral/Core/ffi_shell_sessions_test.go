@@ -43,6 +43,32 @@ func TestShellSessionTurnTTL(t *testing.T) {
 	check(end.Add(16*time.Minute), false)
 }
 
+func TestRemoveShellDirReadOnlyTree(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "expired-1")
+	mod := filepath.Join(root, "data", "home", "go", "pkg", "mod", "example.org", "pkg@v1.0.0")
+	if err := os.MkdirAll(mod, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mod, "go.sum"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Go unpacks module directories and files read-only.
+	if err := os.Chmod(filepath.Join(mod, "go.sum"), 0444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(mod, 0555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(mod, 0700)
+		_ = os.Chmod(filepath.Dir(mod), 0700)
+	})
+	removeShellDir(root)
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Fatalf("read-only tree survived cleanup: %v", err)
+	}
+}
+
 func TestShellSessionIsolation(t *testing.T) {
 	var s shellSessions
 	if err := s.load(filepath.Join(t.TempDir(), "sessions")); err != nil {

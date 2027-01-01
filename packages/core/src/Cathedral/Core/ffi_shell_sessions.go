@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -58,9 +59,7 @@ func (s *shellSessions) load(root string) error {
 	for _, dir := range dirs {
 		if dir.IsDir() && strings.HasPrefix(dir.Name(), "expired-") {
 			// A shutdown may have interrupted a detached cleanup.
-			if err := os.RemoveAll(filepath.Join(root, dir.Name())); err != nil {
-				fmt.Fprintln(os.Stderr, "shell session cleanup:", err)
-			}
+			removeShellDir(filepath.Join(root, dir.Name()))
 			continue
 		}
 		id, err := hex.DecodeString(dir.Name())
@@ -142,12 +141,40 @@ func (s *shellSessions) detachLocked(id string, e *shellSession) string {
 	return retired
 }
 
+// removeShellDir deletes a session or detached expired-* directory. Toolchains
+// running inside the sandbox leave read-only trees behind (Go unpacks
+// $HOME/go/pkg/mod with 0555 directories); unlinking inside such a directory
+// fails with EACCES, so restore write permission on directories and retry.
 func removeShellDir(path string) {
-	if path != "" {
-		if err := os.RemoveAll(path); err != nil {
-			fmt.Fprintln(os.Stderr, "shell session cleanup:", err)
-		}
+	if path == "" {
+		return
 	}
+	err := os.RemoveAll(path)
+	if err != nil && errors.Is(err, fs.ErrPermission) {
+		makeTreeDeletable(path)
+		err = os.RemoveAll(path)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "shell session cleanup:", err)
+	}
+}
+
+// makeTreeDeletable makes every directory in root writable so its children can
+// be unlinked. Errors are ignored: heavily damaged trees are reported by the
+// following RemoveAll.
+func makeTreeDeletable(root string) {
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			_ = os.Chmod(path, 0700)
+			return nil
+		}
+		if d.IsDir() {
+			_ = os.Chmod(path, 0700)
+		} else {
+			_ = os.Chmod(path, 0600)
+		}
+		return nil
+	})
 }
 
 func (s *shellSessions) drop(id string) {
