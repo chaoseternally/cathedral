@@ -726,6 +726,15 @@ func (d *cathedralDaemon) streamOpenAICompatStepWith(
 	onToolArgs func(string),
 ) (string, string, []openAIToolCall, error) {
 	provider := spec.ID
+	if onUsage == nil {
+		onUsage = func(providerUsage) {}
+	}
+	if onThinking == nil {
+		onThinking = func(string) {}
+	}
+	if onDelta == nil {
+		onDelta = func(string) {}
+	}
 	if onToolArgs == nil {
 		onToolArgs = func(string) {}
 	}

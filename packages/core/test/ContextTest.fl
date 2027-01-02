@@ -118,4 +118,31 @@ suite "Cathedral.Core.Context" {
     expect (Context.prompt_with_skills "" [skill] |> String.starts_with "<active_skills>")
     |> to.equal true
   }
+
+  test "validates compaction provider/model pair and rejects ACP compaction providers" {
+    let base : Context.ContextConfigRequest = {
+      limit_tokens = 128000
+      autocompact_ratio = 0.8
+      autocompact_enabled = true
+      keep_recent_messages = Some 6
+      reserve_tokens = Some 1024
+      project_instructions = Some true
+      system_prompt = Some ""
+      compaction_provider = Some "opencode-go"
+      compaction_model = Some "deepseek-v4.1-flash"
+      compaction_thinking = Some "low"
+    }
+    expect (Context.validate_context_request base) |> to.equal (Ok ())
+    expect (Context.validate_context_request { ...base; compaction_provider = Some ""; compaction_model = Some "" })
+    |> to.equal (Ok ())
+    expect (Result.is_err (Context.validate_context_request { ...base; compaction_model = Some "" }))
+    |> to.equal true
+    expect (Result.is_err (Context.validate_context_request { ...base; compaction_provider = Some "opencode-acp" }))
+    |> to.equal true
+    expect
+      (List.contains
+        ("compaction_thinking", "")
+        (Context.context_config_settings { ...base; compaction_provider = Some ""; compaction_model = Some "" }))
+    |> to.equal true
+  }
 }

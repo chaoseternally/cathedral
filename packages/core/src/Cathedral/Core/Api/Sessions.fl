@@ -116,6 +116,7 @@ type alias BlankSessionData = {
   title : String
   provider : String
   model : String
+  thinking : String
 }
 
 blank_session :
@@ -126,13 +127,14 @@ let blank_session data =
   let title = data.title
   let provider = data.provider
   let model = data.model
+  let thinking = String.trim data.thinking
   ({
     id = Ids.new_id "ses"
     workspace = if workspace == "" then WorkspaceHost.WorkspaceHost.workspace_name () else workspace
     title = if title == "" then "Новая сессия" else title
     provider
     model
-    thinking_by_model = []
+    thinking_by_model = if model != "" && thinking != "" then [{ model; mode = thinking }] else []
     active_head_id = ""
     created_at = Ids.now_rfc3339 ()
     worktree_path = ""
@@ -231,6 +233,14 @@ let create_from_body body =
       SettingsStore.get_option "default_chat_model",
       SettingsStore.get_option "default_model",
     ]
+  let thinking =
+    if model == "" then
+      ""
+    else
+      Config.first_non_empty [
+        SettingsStore.get_option "default_chat_thinking",
+        SettingsStore.get_option "default_thinking",
+      ]
   let (provider, model) = if model == "" then ("", "") else (provider, model)
   let session =
     blank_session {
@@ -238,6 +248,7 @@ let create_from_body body =
       title
       provider
       model
+      thinking
     }
   let response =
     if Option.with_default false body.use_worktree then

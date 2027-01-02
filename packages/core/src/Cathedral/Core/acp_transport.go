@@ -168,7 +168,11 @@ type agyACPSession struct {
 	lastPlan          []acpPlanEntry
 	availableCommands []acpAvailableCommand
 	lastSentCommands  string
-	dialect           acpDialect
+	// compacted is set after the ACP agent compacts its own context (via
+	// /compact or an autonomous compaction_update) so the next turn re-sends
+	// Cathedral's system instructions without discarding the ACP session.
+	compacted bool
+	dialect   acpDialect
 	// setupRaw is the verbatim session/new|load result, retained so a
 	// catalog probe can parse models without a second handshake.
 	setupRaw json.RawMessage
@@ -211,6 +215,46 @@ type acpAvailableCommand struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
 	InputHint   string `json:"input_hint,omitempty"`
+}
+
+func (s *agyACPSession) markCompacted() {
+	if s == nil {
+		return
+	}
+	s.metaMu.Lock()
+	s.compacted = true
+	s.metaMu.Unlock()
+}
+
+func (s *agyACPSession) consumeCompacted() bool {
+	if s == nil {
+		return false
+	}
+	s.metaMu.Lock()
+	was := s.compacted
+	s.compacted = false
+	s.metaMu.Unlock()
+	return was
+}
+
+// advertisedCompactCommand reports whether the agent has advertised its
+// slash-command list (`known`) and whether `compact` is included (`supported`).
+func (s *agyACPSession) advertisedCompactCommand() (known bool, supported bool) {
+	if s == nil {
+		return false, false
+	}
+	s.metaMu.Lock()
+	cmds := append([]acpAvailableCommand(nil), s.availableCommands...)
+	s.metaMu.Unlock()
+	if len(cmds) == 0 {
+		return false, false
+	}
+	for _, cmd := range cmds {
+		if strings.EqualFold(strings.TrimPrefix(strings.TrimSpace(cmd.Name), "/"), "compact") {
+			return true, true
+		}
+	}
+	return true, false
 }
 
 // parseACPAvailableCommands reads the wire shapes agents send: v2 carries

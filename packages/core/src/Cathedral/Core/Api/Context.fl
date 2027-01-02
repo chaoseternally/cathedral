@@ -23,6 +23,9 @@ type alias ConfigBody = {
   reserve_tokens : Int
   project_instructions : Bool
   system_prompt : String
+  compaction_provider : String
+  compaction_model : String
+  compaction_thinking : String
   env_override : Bool
 } deriving Schema
 
@@ -36,6 +39,9 @@ let to_body config =
     reserve_tokens = config.reserve
     project_instructions = config.instructions
     system_prompt = config.system_prompt
+    compaction_provider = config.compaction_provider
+    compaction_model = config.compaction_model
+    compaction_thinking = config.compaction_thinking
     env_override = config.env_override
   })
 
@@ -55,6 +61,9 @@ let load_config_live () =
       setting_reserve = SettingsStore.get_option "compaction_reserve_tokens"
       setting_instructions = SettingsStore.get_option Instructions.setting_key
       setting_system_prompt = Some prompt
+      setting_compaction_provider = SettingsStore.get_option "compaction_provider"
+      setting_compaction_model = SettingsStore.get_option "compaction_model"
+      setting_compaction_thinking = SettingsStore.get_option "compaction_thinking"
       env_limit = Host.Environment.env "CATHEDRAL_CONTEXT_LIMIT"
       env_ratio = Host.Environment.env "CATHEDRAL_AUTOCOMPACT_RATIO"
       env_enabled = Host.Environment.env "CATHEDRAL_AUTOCOMPACT_ENABLED"
@@ -71,6 +80,9 @@ type alias ConfigRequest = {
   reserve_tokens : Option Int
   project_instructions : Option Bool
   system_prompt : Option String
+  compaction_provider : Option String
+  compaction_model : Option String
+  compaction_thinking : Option String
 } deriving Schema
 
 config_request_json : PureCodec Json ConfigRequest
@@ -82,6 +94,9 @@ let config_request_json = ignore_extra_fields (codec ConfigRequest.schema {
     reserve_tokens = optional_field "reserve_tokens" Int.json
     project_instructions = optional_field "project_instructions" Codec.bool
     system_prompt = optional_field "system_prompt" String.json
+    compaction_provider = optional_field "compaction_provider" String.json
+    compaction_model = optional_field "compaction_model" String.json
+    compaction_thinking = optional_field "compaction_thinking" String.json
   })
 
 decode_request : String -> Option Context.ContextConfigRequest
@@ -95,6 +110,9 @@ let decode_request body =
     reserve_tokens = request.reserve_tokens
     project_instructions = request.project_instructions
     system_prompt = request.system_prompt
+    compaction_provider = request.compaction_provider
+    compaction_model = request.compaction_model
+    compaction_thinking = request.compaction_thinking
   })
 
 save_settings : List (String, String) ->{Db.Db, Db.SecretBox} Result String Unit

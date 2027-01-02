@@ -35,4 +35,12 @@ suite "Daemon compaction policy" {
     expect (Logic.accept 1 "old" 1 "long") |> to.equal false
     expect (Logic.accept 1 "old" 1 "x") |> to.equal true
   }
+
+  test "decodes Go message records with omitted optional fields and extra keys" {
+    let raw =
+      "[{\"id\":\"m1\",\"session_id\":\"s1\",\"parent_id\":\"\",\"author\":\"user\",\"model\":\"\",\"content\":\"hello world\",\"created_at\":\"2026-01-01T00:00:00Z\",\"status\":\"done\"}]"
+    expect (Logic.history_tokens raw > 0) |> to.equal true
+    expect (String.contains "hello world" (Logic.prompt false "" raw)) |> to.equal true
+    expect (Logic.choose 0 "" raw "short summary") |> to.equal "short summary"
+  }
 }

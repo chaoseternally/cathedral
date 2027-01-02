@@ -3,6 +3,7 @@ import { t } from '../../i18n/index.ts';
 import { computed, ref, watch } from 'vue';
 import { api } from '../../api';
 import { useWorkspace } from '../../context';
+import SelectMenu from '../../SelectMenu.vue';
 import { CatButton, CatInput, CatSwitch, CatTextarea } from '../../ui';
 
 const workspace = useWorkspace();
@@ -16,6 +17,10 @@ const {
   compactPercent,
   compactKeep,
   compactReserve,
+  compactModelKey,
+  compactThinking,
+  compactionModelOptions,
+  compactionThinkingOptions,
   projectInstructions,
   globalSystemPrompt,
   compactStatus,
@@ -174,6 +179,35 @@ const budgetLabel = computed(() =>
         />
       </div>
     </div>
+
+    <div class="ctx-row">
+      <div class="ctx-row-copy">
+        <span class="ctx-row-label">{{ t('compactionModel') }}</span>
+        <span class="ctx-row-dim">{{ t('compactionModelDescription') }}</span>
+      </div>
+      <div class="ctx-row-control-wide">
+        <SelectMenu
+          v-model="compactModelKey"
+          :options="compactionModelOptions"
+          :placeholder="t('compactionModelUseSession')"
+          :search-placeholder="t('searchByModelOrProvider')"
+          :title="t('compactionModel')"
+        />
+      </div>
+    </div>
+
+    <div v-if="compactionThinkingOptions.length > 0" class="ctx-row">
+      <span class="ctx-row-label">{{ t('compactionThinking') }}</span>
+      <div class="ctx-row-control-wide">
+        <SelectMenu
+          v-model="compactThinking"
+          :options="compactionThinkingOptions"
+          :placeholder="t('defaultThinkingAuto')"
+          :title="t('compactionThinking')"
+          :searchable="false"
+        />
+      </div>
+    </div>
   </div>
 
   <div class="ctx-prompts">
@@ -257,6 +291,12 @@ const budgetLabel = computed(() =>
 
 .ctx-row-control {
   width: 152px;
+  flex: none;
+}
+
+.ctx-row-control-wide {
+  width: 260px;
+  max-width: 100%;
   flex: none;
 }
 

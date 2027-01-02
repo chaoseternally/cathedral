@@ -465,6 +465,11 @@ func (d *cathedralDaemon) makeACPUpdateHandler(deps acpSinkDeps) func(map[string
 				d.acpUsageUpdate(deps.sessionID, deps.provider, deps.model, params, deps.onUsage)
 			}
 		case "compaction_update":
+			if child == "" {
+				if rawStatus, _ := upd["status"].(string); normalizeACPCompactionStatus(rawStatus) == "completed" {
+					s.markCompacted()
+				}
+			}
 			deps.checkpoint(tracker.handleCompactionUpdate(upd, child))
 		case "compaction_summary_chunk":
 			deps.checkpoint(tracker.handleCompactionSummaryChunk(upd, child))
@@ -507,6 +512,9 @@ func (d *cathedralDaemon) makeACPUpdateHandler(deps acpSinkDeps) func(map[string
 							"status":       comp["status"],
 							"summary":      comp["summary"],
 							"error":        comp["error"],
+						}
+						if rawStatus, _ := comp["status"].(string); normalizeACPCompactionStatus(rawStatus) == "completed" {
+							s.markCompacted()
 						}
 						if tracker.handleCompactionUpdate(upd2, "") {
 							deps.checkpoint(true)
@@ -638,6 +646,18 @@ func (d *cathedralDaemon) streamACP(
 
 	prefix := d.buildACPContextPrompt(sessionID, systemPrompt, history, watermark, acquisition.warm)
 	contextPrefix := prefix.Text
+	// After an ACP-native compaction, the agent may have dropped Cathedral's
+	// system instructions; re-deliver them once on the next turn without
+	// discarding the compacted ACP session.
+	if s.consumeCompacted() && acquisition.warm && !prefix.HasSystem && strings.TrimSpace(systemPrompt) != "" {
+		sysBlock := "=== Системные инструкции Cathedral ===\n" + strings.TrimSpace(systemPrompt)
+		if strings.TrimSpace(contextPrefix) == "" {
+			contextPrefix = sysBlock
+		} else {
+			contextPrefix = sysBlock + "\n\n" + contextPrefix
+		}
+		prefix.HasSystem = true
+	}
 	// The turn's own skills travel with the request. When the prefix already
 	// carries the system prompt they are inside it; a watermark-based delta
 	// excludes it, so the active turn would otherwise reach the agent without
@@ -1708,4 +1728,241 @@ func ffiLLMStepWithTools(ctx context.Context, daemonVal, dataVal flickrt.Value) 
 		toolSpecsFromValue(specsVal), true, "",
 	)
 	return stepResultValue(step)
+}
+
+// compactACPSession runs native compaction inside the session's active ACP
+// agent by sending `/compact` via `session/prompt` (mirroring t3code's
+// `compactViaAdvertisedCommand` flow), instead of spinning up an ephemeral
+// summarizer session or writing a Cathedral compaction row that would
+// invalidate the ACP watermark and tear down the session.
+func (d *cathedralDaemon) compactACPSession(ctx context.Context, sess *sessionRecord, provider, model string, auto bool, custom string) (compactionRecord, int, error) {
+	if sess == nil || strings.TrimSpace(sess.ID) == "" {
+		return compactionRecord{}, 0, errors.New("session not found")
+	}
+	d.turnsMu.Lock()
+	busy := d.activeTurns[sess.ID] != nil
+	d.turnsMu.Unlock()
+	if busy {
+		return compactionRecord{}, 0, errors.New("cannot compact while a turn is running")
+	}
+
+	d.acpMu.Lock()
+	hasLive := d.acpSessions[sess.ID] != nil
+	d.acpMu.Unlock()
+	savedACPID := ""
+	if d.store != nil {
+		savedACPID, _ = d.store.getSessionACPState(sess.ID)
+	}
+	if !hasLive && strings.TrimSpace(savedACPID) == "" {
+		return compactionRecord{}, 0, errors.New("no active ACP session to compact")
+	}
+
+	s, _, err := d.getOrCreateACPSession(ctx, provider, sess.ID, false)
+	if err != nil {
+		return compactionRecord{}, 0, err
+	}
+
+	s.mu.Lock()
+	if !s.isAlive() {
+		s.mu.Unlock()
+		d.evictACPSession(sess.ID, s)
+		s.close()
+		s, _, err = d.getOrCreateACPSession(ctx, provider, sess.ID, false)
+		if err != nil {
+			return compactionRecord{}, 0, err
+		}
+		s.mu.Lock()
+	}
+	defer s.mu.Unlock()
+	defer func() { s.touch() }()
+
+	if known, supported := s.advertisedCompactCommand(); known && !supported {
+		return compactionRecord{}, 0, fmt.Errorf("provider %s does not support native compaction (/compact command is not advertised)", provider)
+	}
+
+	compactText := "/compact"
+	if trimmed := strings.TrimSpace(custom); trimmed != "" {
+		compactText = "/compact " + trimmed
+	}
+
+	if s.stderr != nil {
+		s.stderr.Reset()
+	}
+	d.preemptSyntheticOnTurnStart(s)
+
+	activeModel := firstNonEmpty(model, s.currentModel, sess.Model)
+	tracker := newACPToolTracker(d, sess.ID)
+	tracker.rootACPSessionID = s.acpSessionID
+	tracker.dialect = s.sessionDialect()
+
+	var (
+		summaryBuf    strings.Builder
+		msgBuf        strings.Builder
+		compactStatus string
+		compactErr    string
+		sawUsage      bool
+	)
+	recordUsage := func(u providerUsage) {
+		sawUsage = true
+		if d.store != nil {
+			_ = d.store.saveSessionUsage(sessionUsage{
+				SessionID:       sess.ID,
+				InputTokens:     u.InputTokens,
+				OutputTokens:    u.OutputTokens,
+				CacheReadTokens: u.CacheReadTokens,
+				Model:           activeModel,
+				MeasuredAt:      time.Now().UTC().Format(time.RFC3339),
+			})
+		}
+	}
+
+	onUpdate := func(params map[string]any) {
+		upd, ok := params["update"].(map[string]any)
+		if !ok {
+			return
+		}
+		updType, _ := upd["sessionUpdate"].(string)
+		child := tracker.trackerDialect().childSessionID(params, upd, s.acpSessionID)
+		switch updType {
+		case "compaction_update":
+			tracker.handleCompactionUpdate(upd, child)
+			if child == "" {
+				if rawStatus, _ := upd["status"].(string); rawStatus != "" {
+					if st := normalizeACPCompactionStatus(rawStatus); st != "" {
+						compactStatus = st
+					}
+				}
+				if text := firstNonEmpty(acpCompactionText(upd["summary"]), acpCompactionText(upd["content"])); text != "" {
+					summaryBuf.Reset()
+					summaryBuf.WriteString(text)
+				}
+				if errText := acpCompactionText(upd["error"]); errText != "" {
+					compactErr = errText
+				}
+			}
+		case "compaction_summary_chunk":
+			tracker.handleCompactionSummaryChunk(upd, child)
+			if child == "" {
+				if chunk := firstNonEmpty(acpCompactionText(upd["content"]), acpCompactionText(upd["summary"]), acpCompactionText(upd["delta"])); chunk != "" {
+					summaryBuf.WriteString(chunk)
+				}
+			}
+		case "session_info_update":
+			if child == "" {
+				if meta, ok := upd["_meta"].(map[string]any); ok {
+					if comp, ok := meta["opencode/compaction"].(map[string]any); ok {
+						messageID, _ := comp["messageId"].(string)
+						upd2 := map[string]any{
+							"compactionId": firstNonEmpty(strings.TrimSpace(messageID), "run"),
+							"status":       comp["status"],
+							"summary":      comp["summary"],
+							"error":        comp["error"],
+						}
+						tracker.handleCompactionUpdate(upd2, "")
+						if rawStatus, _ := comp["status"].(string); rawStatus != "" {
+							if st := normalizeACPCompactionStatus(rawStatus); st != "" {
+								compactStatus = st
+							}
+						}
+						if text := acpCompactionText(comp["summary"]); text != "" {
+							summaryBuf.Reset()
+							summaryBuf.WriteString(text)
+						}
+						if errText := acpCompactionText(comp["error"]); errText != "" {
+							compactErr = errText
+						}
+					}
+				}
+			}
+		case "usage_update":
+			if child == "" {
+				d.acpUsageUpdate(sess.ID, provider, activeModel, params, recordUsage)
+			}
+		case "available_commands_update":
+			s.metaMu.Lock()
+			s.availableCommands = parseACPAvailableCommands(upd["availableCommands"])
+			s.metaMu.Unlock()
+			d.broadcastACPAvailableCommands(s, sess.ID)
+			d.broadcastACPControls(s, sess.ID)
+		case "agent_message_chunk", "":
+			if child == "" {
+				if txt := acpContentText(upd["content"]); txt != "" {
+					msgBuf.WriteString(txt)
+				}
+			}
+		}
+	}
+	handleAgentReq := func(rctx context.Context, msg agyRPCMessage) {
+		d.handleACPAgentRequest(rctx, s, sess.ID, msg)
+	}
+	restoreBase := s.setBaseHandlers(onUpdate, func(msg agyRPCMessage) {
+		handleAgentReq(ctx, msg)
+	})
+	defer restoreBase()
+
+	promptID := s.allocID()
+	if err := s.writeRPC(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      promptID,
+		"method":  "session/prompt",
+		"params": map[string]any{
+			"sessionId": s.acpSessionID,
+			"prompt":    []map[string]any{{"type": "text", "text": compactText}},
+		},
+	}); err != nil {
+		d.evictACPSession(sess.ID, s)
+		go s.close()
+		return compactionRecord{}, 0, s.formatError(provider+" /compact write failed", err)
+	}
+	s.prompted = true
+
+	promptRes, err := s.waitForResponse(ctx, promptID, onUpdate, handleAgentReq)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			_ = s.writeRPC(map[string]any{
+				"jsonrpc": "2.0",
+				"method":  "session/cancel",
+				"params":  map[string]any{"sessionId": s.acpSessionID},
+			})
+			drainCtx, drainCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_, drainErr := s.waitForResponse(drainCtx, promptID, onUpdate, func(_ context.Context, msg agyRPCMessage) {
+				s.replyUnsupportedAgentRequest(msg)
+			})
+			drainCancel()
+			if drainErr != nil {
+				d.evictACPSession(sess.ID, s)
+				go s.close()
+			}
+			return compactionRecord{}, 0, ctx.Err()
+		}
+		if !s.isAlive() {
+			d.evictACPSession(sess.ID, s)
+			go s.close()
+		}
+		return compactionRecord{}, 0, err
+	}
+
+	if msg, bad := acpStopReasonError(promptRes); bad {
+		return compactionRecord{}, 0, errors.New(msg)
+	}
+	if compactStatus == "failed" {
+		return compactionRecord{}, 0, errors.New(firstNonEmpty(strings.TrimSpace(compactErr), "agent compaction failed"))
+	}
+
+	if u, contextSize, hasUsage := extractACPUsage(promptRes); hasUsage || contextSize > 0 {
+		if contextSize > 0 && activeModel != "" {
+			d.recordModelContextLimit(provider, activeModel, contextSize)
+		}
+		if hasUsage {
+			recordUsage(u)
+		}
+	}
+	if !sawUsage && d.store != nil {
+		_ = d.store.clearSessionUsage(sess.ID)
+	}
+
+	s.markCompacted()
+	summary := firstNonEmpty(strings.TrimSpace(summaryBuf.String()), strings.TrimSpace(msgBuf.String()))
+	d.broadcastCompacted(sess.ID, 0, auto, summary, "")
+	return compactionRecord{}, 0, nil
 }

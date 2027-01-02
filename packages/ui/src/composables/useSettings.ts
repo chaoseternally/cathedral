@@ -106,6 +106,7 @@ export function useSettings(deps: SettingsDeps) {
   const settingsOpen = ref(false);
   const settingsTab = ref<SettingsTab>('providers');
   const defaultModelKey = ref('');
+  const defaultThinking = ref('');
   const defaultSaving = ref(false);
   const defaultStatus = ref('');
   const includeSecrets = ref(false);
@@ -138,6 +139,9 @@ export function useSettings(deps: SettingsDeps) {
     reserve_tokens: 1024,
     project_instructions: true,
     system_prompt: '',
+    compaction_provider: '',
+    compaction_model: '',
+    compaction_thinking: '',
     env_override: false,
   });
   const compactLimit = ref<number | string>(128000);
@@ -145,6 +149,8 @@ export function useSettings(deps: SettingsDeps) {
   const compactEnabled = ref(true);
   const compactKeep = ref<number | string>(6);
   const compactReserve = ref<number | string>(1024);
+  const compactModelKey = ref('');
+  const compactThinking = ref('');
   const projectInstructions = ref(true);
   const globalSystemPrompt = ref('');
   const compactStatus = ref('');
@@ -372,9 +378,13 @@ export function useSettings(deps: SettingsDeps) {
     else if (tab === 'policy') void loadPolicyProfile();
     else if (tab === 'hooks') void loadHooks();
     else if (tab === 'skills') void loadSkills();
-    else if (tab === 'context') void loadCompaction();
+    else if (tab === 'context') {
+      void loadCompaction();
+      if (!availableModels.value.length && !modelsLoading.value) void refreshModels(false);
+    }
     else if (tab === 'sync') void refreshExport();
     else if (tab === 'terminal') void deps.loadTerminalConfig();
+    else if (tab === 'chat' && !availableModels.value.length && !modelsLoading.value) void refreshModels(false);
     else if (tab === 'providers' && !availableModels.value.length && !modelsLoading.value) void refreshModels(false);
   }
 
@@ -420,6 +430,11 @@ export function useSettings(deps: SettingsDeps) {
     compactEnabled.value = cfg.autocompact_enabled;
     compactKeep.value = cfg.keep_recent_messages;
     compactReserve.value = cfg.reserve_tokens;
+    compactModelKey.value =
+      cfg.compaction_provider && cfg.compaction_model
+        ? `${cfg.compaction_provider}::${cfg.compaction_model}`
+        : '';
+    compactThinking.value = cfg.compaction_thinking ?? '';
     projectInstructions.value = cfg.project_instructions ?? true;
     globalSystemPrompt.value = cfg.system_prompt ?? '';
   }
@@ -433,6 +448,7 @@ export function useSettings(deps: SettingsDeps) {
     const percent = Math.max(1, Math.min(100, Math.round(Number.isFinite(rawPercent) && rawPercent > 0 ? rawPercent : 80)));
     const keep = Math.max(2, Math.min(40, Math.round(Number.isFinite(rawKeep) && rawKeep > 0 ? rawKeep : 6)));
     const reserve = Math.max(0, Math.min(1000000, Math.round(Number.isFinite(rawReserve) && rawReserve >= 0 ? rawReserve : 1024)));
+    const parsedCompactModel = parseModelKey(compactModelKey.value);
     compactStatus.value = '';
     try {
       const cfg = await api.saveCompactionConfig({
@@ -443,6 +459,9 @@ export function useSettings(deps: SettingsDeps) {
         reserve_tokens: reserve,
         project_instructions: projectInstructions.value,
         system_prompt: globalSystemPrompt.value,
+        compaction_provider: parsedCompactModel?.provider ?? '',
+        compaction_model: parsedCompactModel?.model ?? '',
+        compaction_thinking: parsedCompactModel?.model ? compactThinking.value : '',
       });
       applyCompactionConfig(cfg);
       compactStatus.value = t('savedAppliesToNewTurns');
@@ -456,6 +475,61 @@ export function useSettings(deps: SettingsDeps) {
     { value: '', label: t('unsetChooseAModelInEach') },
     ...buildModelOptions(availableModels.value, providers.value),
   ]);
+
+  const compactionModelOptions = computed<SelectOption[]>(() => [
+    { value: '', label: t('compactionModelUseSession') },
+    ...buildModelOptions(
+      availableModels.value.filter((model) => !model.provider.endsWith('-acp') && model.provider !== 'fake'),
+      providers.value,
+    ),
+  ]);
+
+  function thinkingOptionsForModelKey(key: string): SelectOption[] {
+    if (!key) return [];
+    const { provider, model } = parseModelKey(key);
+    if (!provider || !model) return [];
+    const entry = availableModels.value.find((item) => item.provider === provider && item.id === model);
+    const modes = entry?.thinking_modes ?? [];
+    if (modes.length === 0) return [];
+    return [
+      { value: '', label: t('defaultThinkingAuto') },
+      ...modes.map((mode) => ({ value: mode, label: mode })),
+    ];
+  }
+
+  const defaultThinkingOptions = computed<SelectOption[]>(() =>
+    thinkingOptionsForModelKey(defaultModelKey.value),
+  );
+
+  const compactionThinkingOptions = computed<SelectOption[]>(() =>
+    thinkingOptionsForModelKey(compactModelKey.value),
+  );
+
+  watch(
+    () => [defaultModelKey.value, availableModels.value] as const,
+    () => {
+      if (!defaultThinking.value) return;
+      const modes = defaultThinkingOptions.value.map((opt) => opt.value);
+      if (modes.length > 0 && !modes.includes(defaultThinking.value)) {
+        defaultThinking.value = '';
+      }
+    },
+  );
+
+  watch(
+    () => [compactModelKey.value, availableModels.value] as const,
+    () => {
+      if (!compactThinking.value) return;
+      if (!compactModelKey.value) {
+        compactThinking.value = '';
+        return;
+      }
+      const modes = compactionThinkingOptions.value.map((opt) => opt.value);
+      if (modes.length > 0 && !modes.includes(compactThinking.value)) {
+        compactThinking.value = '';
+      }
+    },
+  );
 
   const roleProviderOptions = computed<SelectOption[]>(() =>
     providers.value.map((provider) => ({
@@ -704,7 +778,9 @@ export function useSettings(deps: SettingsDeps) {
     defaultStatus.value = '';
     try {
       const { provider, model } = parseModelKey(defaultModelKey.value);
-      await api.saveDefaultModel(provider, model);
+      const thinking = model ? defaultThinking.value : '';
+      const saved = await api.saveDefaultModel(provider, model, thinking);
+      defaultThinking.value = saved.thinking || '';
       selectedModelKey.value = model ? defaultModelKey.value : '';
       defaultStatus.value = model
         ? t('savedAppliesOnlyToNewChats')
@@ -803,6 +879,7 @@ export function useSettings(deps: SettingsDeps) {
     settingsOpen,
     settingsTab,
     defaultModelKey,
+    defaultThinking,
     defaultSaving,
     defaultStatus,
     includeSecrets,
@@ -823,6 +900,10 @@ export function useSettings(deps: SettingsDeps) {
     compactEnabled,
     compactKeep,
     compactReserve,
+    compactModelKey,
+    compactThinking,
+    compactionModelOptions,
+    compactionThinkingOptions,
     projectInstructions,
     globalSystemPrompt,
     compactStatus,
@@ -830,6 +911,7 @@ export function useSettings(deps: SettingsDeps) {
     policySaving,
     policyStatus,
     defaultModelOptions,
+    defaultThinkingOptions,
     roleProviderOptions,
     roleModelOptions,
     roleThinkingOptions,

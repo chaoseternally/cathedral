@@ -655,6 +655,9 @@ export interface CompactionConfig {
   reserve_tokens: number;
   project_instructions: boolean;
   system_prompt?: string;
+  compaction_provider?: string;
+  compaction_model?: string;
+  compaction_thinking?: string;
   env_override: boolean;
 }
 

@@ -142,6 +142,9 @@ type alias ContextConfigInput = {
   setting_reserve : Option String
   setting_instructions : Option String
   setting_system_prompt : Option String
+  setting_compaction_provider : Option String
+  setting_compaction_model : Option String
+  setting_compaction_thinking : Option String
   env_limit : Option String
   env_ratio : Option String
   env_enabled : Option String
@@ -158,6 +161,9 @@ type alias ContextConfig = {
   reserve : Int
   instructions : Bool
   system_prompt : String
+  compaction_provider : String
+  compaction_model : String
+  compaction_thinking : String
   env_override : Bool
   env_limit : Option Int
 } deriving Schema
@@ -245,6 +251,12 @@ let context_config input =
     reserve = reserve_of input.setting_reserve input.env_reserve
     instructions = Instructions.enabled input.setting_instructions input.env_instructions
     system_prompt = Option.map String.trim input.setting_system_prompt |> Option.with_default ""
+    compaction_provider =
+      Option.map String.trim input.setting_compaction_provider |> Option.with_default ""
+    compaction_model =
+      Option.map String.trim input.setting_compaction_model |> Option.with_default ""
+    compaction_thinking =
+      Option.map String.trim input.setting_compaction_thinking |> Option.with_default ""
     env_override =
       env_present input.env_limit
         || env_present input.env_ratio
@@ -264,6 +276,9 @@ type alias ContextConfigRequest = {
   reserve_tokens : Option Int
   project_instructions : Option Bool
   system_prompt : Option String
+  compaction_provider : Option String
+  compaction_model : Option String
+  compaction_thinking : Option String
 } deriving Schema
 
 validate_system_prompt : Option String -> Result String Unit
@@ -283,6 +298,20 @@ let validate_keep_messages maybe_keep =
     if keep < 2 || keep > 40 then Err "keep_recent_messages must be between 2 and 40" else Ok ()
   | None -> Ok ()
 
+validate_compaction_target : Option String -> Option String -> Result String Unit
+let validate_compaction_target maybe_provider maybe_model =
+  match (maybe_provider, maybe_model) with
+  | (None, None) -> Ok ()
+  | _ ->
+    let provider = Option.map String.trim maybe_provider |> Option.with_default ""
+    let model = Option.map String.trim maybe_model |> Option.with_default ""
+    if (provider == "") != (model == "") then
+      Err "compaction_provider and compaction_model must both be set or both empty"
+    else if provider != "" && Contract.is_acp_provider provider then
+      Err "compaction_provider must be a native provider"
+    else
+      Ok ()
+
 validate_context_request : ContextConfigRequest -> Result String Unit
 let validate_context_request request =
   if request.limit_tokens < 1000 || request.limit_tokens > 2000000 then
@@ -292,6 +321,9 @@ let validate_context_request request =
   else
     validate_system_prompt request.system_prompt
     |> Result.bind (fun () -> validate_keep_messages request.keep_recent_messages)
+    |> Result.bind (fun () ->
+      validate_compaction_target request.compaction_provider request.compaction_model
+    )
 
 /// The settings rows a valid request writes. Optional fields are absent.
 context_config_settings : ContextConfigRequest -> List (String, String)
@@ -314,9 +346,26 @@ let context_config_settings request =
     | Some value ->
       List.append with_reserve [(Instructions.setting_key, if value then "1" else "0")]
     | None -> with_reserve
-  match request.system_prompt with
-  | Some value -> List.append with_instructions [("system_prompt", String.trim value)]
-  | None -> with_instructions
+  let with_prompt =
+    match request.system_prompt with
+    | Some value -> List.append with_instructions [("system_prompt", String.trim value)]
+    | None -> with_instructions
+  let with_provider =
+    match request.compaction_provider with
+    | Some value -> List.append with_prompt [("compaction_provider", String.trim value)]
+    | None -> with_prompt
+  let with_model =
+    match request.compaction_model with
+    | Some value -> List.append with_provider [("compaction_model", String.trim value)]
+    | None -> with_provider
+  match request.compaction_thinking with
+  | Some value ->
+    let cleared =
+      match request.compaction_model with
+      | Some m when String.trim m == "" -> ""
+      | _ -> String.trim value
+    List.append with_model [("compaction_thinking", cleared)]
+  | None -> with_model
 
 // ============================================================================
 // Context inspector: branch shape, compaction view and token forecast.

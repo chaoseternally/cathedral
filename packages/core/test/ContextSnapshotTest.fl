@@ -31,6 +31,9 @@ let config =
     reserve = 100
     instructions = true
     system_prompt = ""
+    compaction_provider = ""
+    compaction_model = ""
+    compaction_thinking = ""
     env_override = false
     env_limit = None
   })
@@ -111,6 +114,9 @@ suite "Cathedral.Core.Context branch and snapshot" {
         reserve = 100
         instructions = true
         system_prompt = ""
+        compaction_provider = ""
+        compaction_model = ""
+        compaction_thinking = ""
         env_override = true
         env_limit = Some 500
       })

@@ -13,13 +13,20 @@ import Cathedral.Core.Storage.Settings as SettingsStore
 type alias SavedBody = { saved : String }
   deriving Schema
 
-type alias DefaultModelRequest = { provider : Option String; model : Option String }
+type alias DefaultModelBody = { provider : String; model : String; thinking : String }
   deriving Schema
+
+type alias DefaultModelRequest = {
+  provider : Option String
+  model : Option String
+  thinking : Option String
+} deriving Schema
 
 default_model_request_json : PureCodec Json DefaultModelRequest
 let default_model_request_json = ignore_extra_fields (codec DefaultModelRequest.schema {
     provider = optional_field "provider" String.json
     model = optional_field "model" String.json
+    thinking = optional_field "thinking" String.json
   })
 
 type alias SettingRequest = { key : Option String; value : Option String }
@@ -31,36 +38,49 @@ let setting_request_json = ignore_extra_fields (codec SettingRequest.schema {
     value = optional_field "value" String.json
   })
 
-read_current : Unit ->{Db.Db, Db.SecretBox} Router.DefaultModel
+read_current : Unit ->{Db.Db, Db.SecretBox} DefaultModelBody
 let read_current () =
+  let model =
+    Config.first_non_empty [
+      SettingsStore.get_option "default_chat_model",
+      SettingsStore.get_option "default_model",
+    ]
+  let thinking =
+    if model == "" then
+      ""
+    else
+      Config.first_non_empty [
+        SettingsStore.get_option "default_chat_thinking",
+        SettingsStore.get_option "default_thinking",
+      ]
   ({
     provider =
       Config.first_non_empty [
         SettingsStore.get_option "default_chat_provider",
         SettingsStore.get_option "default_provider",
       ]
-    model =
-      Config.first_non_empty [
-        SettingsStore.get_option "default_chat_model",
-        SettingsStore.get_option "default_model",
-      ]
+    model
+    thinking
   })
 
-decode_request : String -> Option Router.DefaultModel
+decode_request : String -> Option DefaultModelBody
 let decode_request body =
   Http.decode_codec default_model_request_json body
   |> Option.map (fun request -> {
     provider = Option.with_default "" request.provider
     model = Option.with_default "" request.model
+    thinking = String.trim (Option.with_default "" request.thinking)
   })
 
-save : Router.DefaultModel ->{Db.Db, Db.SecretBox} Result String Unit
+save : DefaultModelBody ->{Db.Db, Db.SecretBox} Result String Unit
 let save value =
   let settings = [
     ("default_chat_provider", value.provider),
     ("default_chat_model", value.model),
+    ("default_chat_thinking", value.thinking),
     ("default_provider", value.provider),
     ("default_model", value.model),
+    ("default_thinking", value.thinking),
   ]
   settings
   |> List.map_effect (fun (key, text) -> SettingsStore.set key text)
@@ -70,22 +90,24 @@ let save value =
 handle_live : Contract.HttpRequest ->{Db.Db, Db.SecretBox} Option Contract.HttpResponse
 let handle_live request =
   match request.method with
-  | "GET" -> Http.json_response 200 Router.DefaultModel.schema (read_current ())
+  | "GET" -> Http.json_response 200 DefaultModelBody.schema (read_current ())
   | "POST" ->
     match decode_request request.body with
     | None -> Http.error_response 400 "invalid json"
     | Some decoded ->
-      let normalized = Router.normalize_default_model decoded
+      let normalized =
+        Router.normalize_default_model { provider = decoded.provider; model = decoded.model }
       if normalized.ok |> not then
         Http.error_response 400 normalized.message
       else
-        let chosen : Router.DefaultModel = {
+        let chosen : DefaultModelBody = {
           provider = normalized.provider
           model = normalized.model
+          thinking = if normalized.model == "" then "" else decoded.thinking
         }
         match save chosen with
         | Err message -> Http.error_response 500 message
-        | Ok _ -> Http.json_response 200 Router.DefaultModel.schema chosen
+        | Ok _ -> Http.json_response 200 DefaultModelBody.schema chosen
   | _ -> Http.method_not_allowed
 
 handle_setting_live :

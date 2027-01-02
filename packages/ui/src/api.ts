@@ -104,11 +104,12 @@ export const api = {
     jsonFetch<AcpLaunchData>('/api/providers/acp-launch', { method: 'POST', body: JSON.stringify(payload) }),
   saveSetting: (key: string, value: string) =>
     jsonFetch<{ saved: string }>('/api/settings', { method: 'POST', body: JSON.stringify({ key, value }) }),
-  defaultModel: () => jsonFetch<{ provider: string; model: string }>('/api/settings/default-model'),
-  saveDefaultModel: (provider: string, model: string) =>
-    jsonFetch<{ provider: string; model: string }>('/api/settings/default-model', {
+  defaultModel: () =>
+    jsonFetch<{ provider: string; model: string; thinking?: string }>('/api/settings/default-model'),
+  saveDefaultModel: (provider: string, model: string, thinking = '') =>
+    jsonFetch<{ provider: string; model: string; thinking?: string }>('/api/settings/default-model', {
       method: 'POST',
-      body: JSON.stringify({ provider, model }),
+      body: JSON.stringify({ provider, model, thinking }),
     }),
   policyProfile: () => jsonFetch<PolicyProfile>('/api/settings/policy'),
   savePolicyProfile: (profile: PolicyProfile) =>
@@ -535,6 +536,9 @@ export const api = {
     reserve_tokens: number;
     project_instructions: boolean;
     system_prompt?: string;
+    compaction_provider?: string;
+    compaction_model?: string;
+    compaction_thinking?: string;
   }) =>
     jsonFetch<CompactionConfig>('/api/context/config', { method: 'POST', body: JSON.stringify(cfg) }),
   compactSession: (sessionId: string, provider = '', model = '') =>

@@ -1400,6 +1400,10 @@ func truncateRunes(text string, limit int) string {
 
 // summarizeWithProvider asks a real LLM for a compact summary (no tools).
 func (d *cathedralDaemon) summarizeWithProvider(ctx context.Context, provider, model, prompt, custom string) (string, error) {
+	return d.summarizeWithProviderForSession(ctx, "", provider, model, "", prompt, custom)
+}
+
+func (d *cathedralDaemon) summarizeWithProviderForSession(ctx context.Context, sessionID, provider, model, thinking, prompt, custom string) (string, error) {
 	compactionInstructions := F_Cathedral_Core_CompactionLogic__prompt(flickBridgeFiber(), true, "", "")
 	if strings.TrimSpace(custom) != "" {
 		prompt = "Дополнительные инструкции пользователя:\n" + strings.TrimSpace(custom) + "\n\n" + prompt
@@ -1414,34 +1418,54 @@ func (d *cathedralDaemon) summarizeWithProvider(ctx context.Context, provider, m
 		if err != nil {
 			return "", err
 		}
-		return strings.TrimSpace(res.Content), nil
+		summary := strings.TrimSpace(res.Content)
+		if summary == "" {
+			return "", errors.New("summarizer returned empty summary")
+		}
+		return summary, nil
 	}
 	spec, err := d.resolveNativeProvider(provider)
 	if err != nil {
 		return "", err
 	}
+	msgs := []openAIChatMsg{
+		{Role: "system", Content: compactionInstructions},
+		{Role: "user", Content: prompt},
+	}
 	if spec.Transport == "rpc" {
-		msgs := []openAIChatMsg{
-			{Role: "system", Content: compactionInstructions},
-			{Role: "user", Content: prompt},
-		}
-		_, content, _, err := d.runPluginLLMCompleteStep(sumCtx, spec, model, "", compactionInstructions, msgs, nil, false, nil, nil, nil)
+		_, content, _, err := d.runPluginLLMCompleteStep(sumCtx, spec, model, thinking, compactionInstructions, msgs, nil, false, nil, nil, nil)
 		if err != nil {
 			return "", err
 		}
-		return strings.TrimSpace(content), nil
+		summary := strings.TrimSpace(content)
+		if summary == "" {
+			return "", errors.New("summarizer returned empty summary")
+		}
+		return summary, nil
 	}
 
+	routeID := firstNonEmpty(strings.TrimSpace(sessionID), newID("ses"))
 	if spec.chatGPT || d.modelUsesResponsesAPI(sumCtx, provider, model) {
-		msgs := []openAIChatMsg{
-			{Role: "system", Content: compactionInstructions},
-			{Role: "user", Content: prompt},
-		}
-		_, reply, _, rErr := d.streamOpenAIResponsesStepWith(sumCtx, "", &spec, model, "", msgs, nil, false, nil, nil, nil, nil)
+		_, reply, _, rErr := d.streamOpenAIResponsesStepWith(sumCtx, routeID, &spec, model, thinking, msgs, nil, false, nil, nil, nil, nil)
 		if rErr != nil {
 			return "", rErr
 		}
-		return strings.TrimSpace(reply), nil
+		summary := strings.TrimSpace(reply)
+		if summary == "" {
+			return "", errors.New("summarizer returned empty summary")
+		}
+		return summary, nil
+	}
+	if provider == "opencode-go" {
+		_, reply, _, sErr := d.streamOpenAICompatStepWith(sumCtx, routeID, &spec, model, thinking, msgs, nil, false, nil, nil, nil, nil)
+		if sErr != nil {
+			return "", sErr
+		}
+		summary := strings.TrimSpace(reply)
+		if summary == "" {
+			return "", errors.New("summarizer returned empty summary")
+		}
+		return summary, nil
 	}
 	payload := map[string]any{
 		"model":  model,
@@ -1482,13 +1506,39 @@ func (d *cathedralDaemon) summarizeWithProvider(ctx context.Context, provider, m
 	if len(parsed.Choices) == 0 {
 		return "", errors.New("summarizer returned no choices")
 	}
-	return strings.TrimSpace(parsed.Choices[0].Message.Content), nil
+	summary := strings.TrimSpace(parsed.Choices[0].Message.Content)
+	if summary == "" {
+		return "", errors.New("summarizer returned empty summary")
+	}
+	return summary, nil
+}
+
+// compactionTarget resolves the native provider/model/thinking tuple used to
+// summarize history. When the user configured a dedicated compaction model in
+// Settings, native sessions use it; ACP and fake sessions keep their own target.
+func (d *cathedralDaemon) compactionTarget(fallbackProvider, fallbackModel string) (string, string, string) {
+	if d == nil || d.store == nil || d.fakeLLM || fallbackProvider == "" || fallbackProvider == "fake" || isACPProvider(fallbackProvider) {
+		return fallbackProvider, fallbackModel, ""
+	}
+	cp, _, _ := d.store.getSetting("compaction_provider")
+	cm, _, _ := d.store.getSetting("compaction_model")
+	ct, _, _ := d.store.getSetting("compaction_thinking")
+	cp = strings.TrimSpace(cp)
+	cm = strings.TrimSpace(cm)
+	ct = strings.TrimSpace(ct)
+	if cp != "" && cm != "" && !isACPProvider(cp) {
+		return cp, cm, ct
+	}
+	return fallbackProvider, fallbackModel, ""
 }
 
 // compactSessionBranch folds the older part of the active branch into a
 // persisted summary. It does not insert a message, move the head, or touch any
 // message id: the feed and fork points stay exactly as they were.
 func (d *cathedralDaemon) compactSessionBranch(ctx context.Context, sess *sessionRecord, provider, model string, auto bool, custom string) (compactionRecord, int, error) {
+	if isACPProvider(provider) {
+		return d.compactACPSession(ctx, sess, provider, model, auto, custom)
+	}
 	chain := d.activeBranchMessages(sess.ID, sess.ActiveHeadID)
 	if len(chain) == 0 {
 		return compactionRecord{}, 0, errors.New("nothing to compact")
@@ -1509,10 +1559,13 @@ func (d *cathedralDaemon) compactSessionBranch(ctx context.Context, sess *sessio
 		}
 	}
 	if summaryText == "" && !d.fakeLLM && provider != "" && provider != "fake" {
+		sumProvider, sumModel, sumThinking := d.compactionTarget(provider, model)
 		prompt := F_Cathedral_Core_CompactionLogic__prompt(flickBridgeFiber(), false, baseSummary, chunk)
-		if out, err := d.summarizeWithProvider(ctx, provider, model, prompt, custom); err == nil {
-			summaryText = strings.TrimSpace(out)
+		out, err := d.summarizeWithProviderForSession(ctx, sess.ID, sumProvider, sumModel, sumThinking, prompt, custom)
+		if err != nil {
+			return previous, previousCount, fmt.Errorf("compaction summarizer failed: %w", err)
 		}
+		summaryText = strings.TrimSpace(out)
 	}
 	summaryText = F_Cathedral_Core_CompactionLogic__choose(flickBridgeFiber(), int32(previousCount), baseSummary, chunk, summaryText)
 	if summaryText == "" {
@@ -2544,8 +2597,9 @@ func (d *cathedralDaemon) maybePrepareBackgroundCompaction(sessionID string) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
+		sumProvider, sumModel, sumThinking := d.compactionTarget(provider, model)
 		prompt := F_Cathedral_Core_CompactionLogic__prompt(flickBridgeFiber(), false, baseSummary, compactionMessagesJSON(chunk))
-		out, err := d.summarizeWithProvider(ctx, provider, model, prompt, "")
+		out, err := d.summarizeWithProviderForSession(ctx, sessionID, sumProvider, sumModel, sumThinking, prompt, "")
 		summary := strings.TrimSpace(out)
 		if err != nil || !F_Cathedral_Core_CompactionLogic__accept(flickBridgeFiber(), int32(previousCount), baseSummary, int32(estimateHistoryTokens(chunk)), summary) {
 			return

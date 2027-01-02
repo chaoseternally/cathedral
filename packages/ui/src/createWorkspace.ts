@@ -344,6 +344,7 @@ export function createWorkspace() {
     try {
       const dm = await api.defaultModel();
       settings.defaultModelKey.value = modelKey(dm.provider, dm.model);
+      settings.defaultThinking.value = dm.thinking || '';
       if (settings.defaultModelKey.value) settings.selectedModelKey.value = settings.defaultModelKey.value;
     } catch {
       // Default model is optional; the composer stays without a model.
