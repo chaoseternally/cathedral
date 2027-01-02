@@ -424,7 +424,10 @@ function renderMathBlock(raw: string): string {
  * backticks (\`) render literally and never open a code span.
  */
 function renderInline(raw: string): string {
-  const safe = escapeHtml(raw);
+  return renderInlineSafe(escapeHtml(raw));
+}
+
+function renderInlineSafe(safe: string): string {
   const re =
     /(\\`)|(`[^`\n]+`)|(\\\([^\n]+?\\\))|(\*\*[^*\n]+\*\*)|(__[^\s_](?:[^\n]*?[^\s_])?__)|(~~[^~\n]+~~)|(\*[^*\n]+\*)|(_[^_\n]+_)|(\[([^\]\n]+)\]\(((?:https?|file):\/\/(?:[^\s()]|\([^\s()]*\))+)\))/g;
   return safe.replace(re, (match, escapedTick, ...rest) => {
@@ -441,26 +444,27 @@ function renderInline(raw: string): string {
     if (match.startsWith('\\(') && match.endsWith('\\)')) {
       return renderMathInline(match.slice(2, -2));
     }
-    if (match.startsWith('**')) return `<strong>${match.slice(2, -2)}</strong>`;
+    if (match.startsWith('**')) return `<strong>${renderInlineSafe(match.slice(2, -2))}</strong>`;
     if (match.startsWith('__')) {
       if (!underscoreEmphasisOk(safe, offset, match, 2)) return match;
-      return `<strong>${match.slice(2, -2)}</strong>`;
+      return `<strong>${renderInlineSafe(match.slice(2, -2))}</strong>`;
     }
-    if (match.startsWith('~~')) return `<del>${match.slice(2, -2)}</del>`;
-    if (match.startsWith('*')) return `<em>${match.slice(1, -1)}</em>`;
+    if (match.startsWith('~~')) return `<del>${renderInlineSafe(match.slice(2, -2))}</del>`;
+    if (match.startsWith('*')) return `<em>${renderInlineSafe(match.slice(1, -1))}</em>`;
     if (match.startsWith('_')) {
       if (!underscoreEmphasisOk(safe, offset, match, 1)) return match;
-      return `<em>${match.slice(1, -1)}</em>`;
+      return `<em>${renderInlineSafe(match.slice(1, -1))}</em>`;
     }
     const link = /^\[([^\]]+)\]\(((?:https?|file):\/\/(?:[^\s()]|\([^\s()]*\))+)\)$/.exec(match);
     if (link) {
       const url = link[2];
+      const labelHtml = renderInlineSafe(link[1]);
       if (url.startsWith('file://')) {
         const cite = parseFileUrl(unescapeHtml(url));
-        if (cite) return renderFileRef(cite.path, link[1], cite.line);
+        if (cite) return renderFileRef(cite.path, labelHtml, cite.line);
         return match;
       }
-      return `<a href="${url}" target="_blank" rel="noopener noreferrer">${link[1]}</a>`;
+      return `<a href="${url}" target="_blank" rel="noopener noreferrer">${labelHtml}</a>`;
     }
     return match;
   });

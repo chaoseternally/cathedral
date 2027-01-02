@@ -214,6 +214,19 @@ test('file:// markdown links escape decoded quotes and leave invalid file:// URL
   assert.equal(http, '<p><a href="https://example.com/docs" target="_blank" rel="noopener noreferrer">site</a></p>');
 });
 
+test('file:// links render inside emphasis and emphasis inside link labels', () => {
+  const url = 'file:///home/chaos/gits/flick-lang/packages/std/src/List/Core.fl#L301';
+  const bold = renderMarkdown(`**см. [Core.fl](${url})**`);
+  assert.match(bold, /<strong>см\. <code class="md-file-ref" data-file-path="[^"]+" data-file-line="301"/);
+  assert.equal(bold.includes(']('), false);
+  const italic = renderMarkdown(`_курсив [Core.fl](${url})_`);
+  assert.match(italic, /<em>курсив <code class="md-file-ref"/);
+  const del = renderMarkdown(`~~[Core.fl](${url})~~`);
+  assert.match(del, /<del><code class="md-file-ref"/);
+  const strongLabel = renderMarkdown(`[**Core.fl**](${url})`);
+  assert.match(strongLabel, /data-file-line="301"[^>]*><strong>Core\.fl<\/strong><\/code>/);
+});
+
 test('parseFileLineAttr parses positive lines only', () => {
   assert.equal(parseFileLineAttr('12'), 12);
   assert.equal(parseFileLineAttr('12x'), 12);
