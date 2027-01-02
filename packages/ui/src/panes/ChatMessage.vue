@@ -4,7 +4,7 @@ import { computed, inject, nextTick, onMounted, ref, useTemplateRef } from 'vue'
 import { attachmentTextUrl, attachmentUrl } from '../api';
 import { formatBytes } from '../attachments';
 import { TEXT_ATTACHMENT_KIND } from '../textAttachments';
-import { CatIcon } from '../ui';
+import { CatCheckbox, CatIcon } from '../ui';
 import { usePluginHost } from '../plugins/context';
 import { resolveMessageParts } from '../turnParts';
 import { formatTps, messageTps } from '../streamMetrics';
@@ -488,10 +488,14 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
       </span>
     </div>
     <div v-if="regenConfirmOpen && message.author === 'assistant'" class="msg-regen-confirm">
-      <label v-if="regenCheckpoint?.git_available" class="msg-rewind-check">
-        <input v-model="regenRewindFiles" type="checkbox" :disabled="actionBusy" />
-        {{ t('alsoRestoreFilesToThisTurn') }}
-      </label>
+      <CatCheckbox
+        v-if="regenCheckpoint?.git_available"
+        v-model="regenRewindFiles"
+        class="msg-rewind-check"
+        size="sm"
+        :disabled="actionBusy"
+        :label="t('alsoRestoreFilesToThisTurn')"
+      />
       <span class="msg-edit-actions">
         <button type="button" class="msg-fork" :disabled="actionBusy" @click.stop="regenConfirmOpen = false">
           {{ t('cancel') }}
@@ -611,10 +615,14 @@ function openTextAttachment(id: string, name: string, bytes: number, lines: numb
         @keydown="onEditKeydown"
         @click.stop
       />
-      <label v-if="ownCheckpoint?.git_available" class="msg-rewind-check">
-        <input v-model="editRewindFiles" type="checkbox" :disabled="actionBusy" />
-        {{ t('alsoRestoreFilesToThisTurn') }}
-      </label>
+      <CatCheckbox
+        v-if="ownCheckpoint?.git_available"
+        v-model="editRewindFiles"
+        class="msg-rewind-check"
+        size="sm"
+        :disabled="actionBusy"
+        :label="t('alsoRestoreFilesToThisTurn')"
+      />
       <div class="msg-edit-actions">
         <span v-if="!uiReplyFormCode" class="msg-edit-hint mono">{{ t('ctrlCmdEnterToSendEsc') }}</span>
         <button

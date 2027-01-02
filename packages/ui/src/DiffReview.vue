@@ -3,7 +3,7 @@ import { localizeSessionTitle, t } from './i18n/index.ts';
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue';
 import { api } from './api';
 import PluginSlot from './plugins/PluginSlot.vue';
-import { CatButton, CatIcon, CatSelect, CatTextarea } from './ui';
+import { CatButton, CatCheckbox, CatIcon, CatSelect, CatTextarea } from './ui';
 import type { CatSelectOption } from './ui';
 import {
   FILE_HEADER_HEIGHT,
@@ -664,19 +664,19 @@ onBeforeUnmount(() => {
               <span v-if="!isCommitView && commentCount(comments, section.file.path, section.file.diff_scope)" class="vd-count">
                 {{ t('commentsCount') }} {{ commentCount(comments, section.file.path, section.file.diff_scope) }}
               </span>
-              <label
+              <span
                 v-if="variant !== 'single'"
                 class="vd-viewed-pill"
                 :class="{ checked: viewedFiles[fileDiffKey(section.file.path, section.file.diff_scope)] }"
               >
-                <input
-                  type="checkbox"
-                  class="vd-viewed-checkbox"
-                  :checked="Boolean(viewedFiles[fileDiffKey(section.file.path, section.file.diff_scope)])"
-                  @change="toggleViewed(section.file)"
+                <CatCheckbox
+                  size="sm"
+                  tone="ok"
+                  :model-value="Boolean(viewedFiles[fileDiffKey(section.file.path, section.file.diff_scope)])"
+                  :label="t('diffViewed')"
+                  @update:model-value="toggleViewed(section.file)"
                 />
-                <span>{{ t('diffViewed') }}</span>
-              </label>
+              </span>
               <template v-if="!isCommitView">
               <template v-if="section.file.diff_scope === 'staged'">
                 <CatButton
@@ -1086,33 +1086,31 @@ onBeforeUnmount(() => {
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 2px 7px;
-  border: 0;
+  height: 22px;
+  padding: 0 8px 0 5px;
+  border: 1px solid var(--ds-border);
   border-radius: var(--ds-radius-sm);
   background: var(--ds-bg-panel);
   font-size: var(--ds-text-xs);
   color: var(--ds-text-muted);
   cursor: pointer;
   user-select: none;
+  transition:
+    color var(--ds-dur-fast) var(--ds-ease),
+    background-color var(--ds-dur-fast) var(--ds-ease),
+    border-color var(--ds-dur-fast) var(--ds-ease);
 }
 
 .vd-viewed-pill:hover {
   color: var(--ds-text);
   background: var(--ds-bg-hover);
+  border-color: var(--ds-border-strong);
 }
 
 .vd-viewed-pill.checked {
   color: var(--ds-ok);
   background: var(--ds-ok-soft);
-}
-
-.vd-viewed-checkbox {
-  margin: 0;
-  width: 11px;
-  height: 11px;
-  accent-color: var(--ds-ok);
-  cursor: pointer;
+  border-color: var(--ds-ok-border);
 }
 
 .vd-section.is-jumped > .vd-head {

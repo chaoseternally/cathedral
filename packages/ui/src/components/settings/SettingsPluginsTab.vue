@@ -21,7 +21,7 @@ import type { PluginSettingFieldLike } from '../../plugins/pluginSettings';
 import type { CapabilityConsentRequest } from '../../plugins/pluginSettings';
 import { activeScopeGrants, scopeGrantRisk, scopeGrantSummary } from '../../pluginScopes';
 import type { ExtendedPluginInfo, PluginInfo, PluginPortBinding, PluginScope, PluginScopeGrant } from '../../types';
-import { CatBadge, CatButton, CatCallout, CatEmptyState, CatIcon, CatModal, CatSwitch } from '../../ui';
+import { CatBadge, CatButton, CatCallout, CatEmptyState, CatIcon, CatModal, CatSelect, CatSwitch } from '../../ui';
 
 const workspace = useWorkspace();
 const pluginHost = usePluginHost();
@@ -733,17 +733,15 @@ async function savePluginSettings(info: ExtendedPluginInfo) {
               :value="settingModelValue(info, field)"
               @input="(event: Event) => onSettingInput(info, field, event)"
             />
-            <select
+            <CatSelect
               v-else-if="field.type === 'select'"
-              :id="`plugin-setting-${info.id}-${field.key}`"
-              class="plugin-setting-input"
-              :value="settingModelValue(info, field)"
-              @change="(event: Event) => onSettingInput(info, field, event)"
-            >
-              <option v-for="option in field.options" :key="option" :value="option">
-                {{ option }}
-              </option>
-            </select>
+              class="plugin-setting-select"
+              size="sm"
+              :model-value="String(settingModelValue(info, field))"
+              :options="(field.options ?? []).map((option) => ({ value: option, label: option }))"
+              :title="field.label"
+              @update:model-value="(value: string) => setSettingValue(info, field, value)"
+            />
             <CatSwitch
               v-else-if="field.type === 'boolean'"
               :model-value="settingBooleanValue(info, field)"
@@ -1276,6 +1274,10 @@ async function savePluginSettings(info: ExtendedPluginInfo) {
 .plugin-setting-input:focus {
   border-color: var(--ds-border-focus);
   background: var(--ds-bg);
+}
+
+.plugin-setting-select {
+  max-width: 320px;
 }
 
 .plugin-setting-desc {

@@ -259,10 +259,12 @@ function usageWindowOptions(usage: ProviderUsageStatus): CatSelectOption[] {
                 :disabled="codexLoginBusy" @click="disconnectProvider('openai-codex')">{{ t('disconnect') }}</CatButton>
             </template>
           </div>
-          <details v-if="!codexLoginBusy && provider.source !== 'env' && (!provider.configured || provider.masked_hint)">
-            <summary>{{ t('pasteOAuthAccessToken') }}</summary>
-            <CatInput v-model="codexToken" type="password" label="OAuth Access Token" size="sm" />
-            <CatButton variant="secondary" size="sm" :disabled="!codexToken.trim()" @click="saveCodex">{{ t('saveToken') }}</CatButton>
+          <details v-if="!codexLoginBusy && provider.source !== 'env' && (!provider.configured || provider.masked_hint)" class="provider-token-details">
+            <summary class="provider-token-summary">{{ t('pasteOAuthAccessToken') }}</summary>
+            <div class="provider-token-body">
+              <CatInput v-model="codexToken" type="password" label="OAuth Access Token" size="sm" />
+              <CatButton variant="secondary" size="sm" :disabled="!codexToken.trim()" @click="saveCodex">{{ t('saveToken') }}</CatButton>
+            </div>
           </details>
         </div>
 
@@ -529,5 +531,48 @@ function usageWindowOptions(usage: ProviderUsageStatus): CatSelectOption[] {
 .provider-usage-window-select {
   min-width: 150px;
   max-width: 220px;
+}
+
+.provider-token-details {
+  margin-top: 4px;
+}
+
+.provider-token-summary {
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--ds-text-xs);
+  color: var(--ds-text-muted);
+  cursor: pointer;
+  user-select: none;
+  transition: color var(--ds-dur-fast) var(--ds-ease);
+}
+
+.provider-token-summary::-webkit-details-marker {
+  display: none;
+}
+
+.provider-token-summary::before {
+  content: '▸';
+  font-size: 10px;
+  color: var(--ds-text-dim);
+  transition: transform var(--ds-dur-fast) var(--ds-ease);
+}
+
+.provider-token-details[open] > .provider-token-summary::before {
+  transform: rotate(90deg);
+}
+
+.provider-token-summary:hover {
+  color: var(--ds-text);
+}
+
+.provider-token-body {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
 }
 </style>

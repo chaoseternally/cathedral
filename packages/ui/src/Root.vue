@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue';
+import { CatTooltipHost } from './ui';
 
 const App = defineAsyncComponent(() => import('./App.vue'));
 const DesignSystemPage = defineAsyncComponent(() => import('./design-system/DesignSystemPage.vue'));
@@ -31,4 +32,5 @@ onBeforeUnmount(() => {
 <template>
   <DesignSystemPage v-if="showDesignSystem" />
   <App v-else />
+  <CatTooltipHost />
 </template>

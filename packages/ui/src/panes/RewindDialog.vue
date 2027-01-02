@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { t } from '../i18n/index.ts';
 import { computed, ref, watch } from 'vue';
-import { CatButton, CatModal } from '../ui';
+import { CatButton, CatCheckbox, CatModal, CatRadio } from '../ui';
 import {
   REWIND_MODES,
   canRestorePrompt,
@@ -77,19 +77,31 @@ function confirm() {
       <p v-else class="rewind-clean">{{ t('filesMatchTheCheckpointRewindingWill') }}</p>
 
       <div class="rewind-modes" role="radiogroup" :aria-label="t('rewindMode')">
-        <label v-for="entry in REWIND_MODES" :key="entry.mode" class="rewind-mode">
-          <input v-model="mode" type="radio" name="rewind-mode" :value="entry.mode" :disabled="busy" />
-          <span>
+        <div
+          v-for="entry in REWIND_MODES"
+          :key="entry.mode"
+          class="rewind-mode-card"
+          :class="{ 'is-selected': mode === entry.mode }"
+        >
+          <CatRadio
+            v-model="mode"
+            name="rewind-mode"
+            :value="entry.mode"
+            :disabled="busy"
+            :description="entry.hint"
+          >
             <strong>{{ entry.label }}</strong>
-            <span class="rewind-mode-hint">{{ entry.hint }}</span>
-          </span>
-        </label>
+          </CatRadio>
+        </div>
       </div>
 
-      <label v-if="showRestorePrompt" class="rewind-check">
-        <input v-model="restorePrompt" type="checkbox" :disabled="busy" />
-        {{ t('restorePromptToInput') }}
-      </label>
+      <CatCheckbox
+        v-if="showRestorePrompt"
+        v-model="restorePrompt"
+        class="rewind-check"
+        :disabled="busy"
+        :label="t('restorePromptToInput')"
+      />
     </template>
     <p v-else class="rewind-clean mono">{{ t('calculatingChanges') }}</p>
 
@@ -168,25 +180,23 @@ function confirm() {
 .rewind-modes {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
-.rewind-mode {
-  display: flex;
-  gap: 8px;
-  align-items: flex-start;
-  cursor: pointer;
-  font-size: var(--ds-text-sm);
+.rewind-mode-card {
+  padding: 8px 10px;
+  border: 1px solid var(--ds-border-subtle);
+  border-radius: var(--ds-radius-md);
+  background: var(--ds-bg-panel);
+  transition: background-color var(--ds-dur-fast) var(--ds-ease), border-color var(--ds-dur-fast) var(--ds-ease);
 }
-.rewind-mode-hint {
-  display: block;
-  color: var(--ds-text-dim);
-  font-size: var(--ds-text-xs);
+.rewind-mode-card:hover {
+  background: var(--ds-bg-hover);
+}
+.rewind-mode-card.is-selected {
+  background: var(--ds-bg-active);
+  border-color: var(--ds-accent-border);
 }
 .rewind-check {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  cursor: pointer;
-  font-size: var(--ds-text-sm);
+  padding: 2px 0;
 }
 </style>

@@ -91,6 +91,9 @@ button { cursor: pointer; }
 .app ::-webkit-scrollbar-corner { background: transparent; }
 .app :focus-visible { outline: 2px solid var(--ds-border-focus); outline-offset: 1px; border-radius: 4px; }
 .app input:focus-visible, .app textarea:focus-visible, .app select:focus-visible { outline-offset: 0; }
+.app input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
+.app input[type="number"]::-webkit-inner-spin-button,
+.app input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 
 /* ---------- Top Bar ---------- */
 .topbar {
@@ -988,8 +991,39 @@ button { cursor: pointer; }
 .md-body li > p { margin: 0 0 4px; }
 .md-body li > p:last-child { margin-bottom: 0; }
 .md-body li > ul:last-child, .md-body li > ol:last-child { margin-bottom: 0; }
-.md-body li.md-task { list-style: none; }
-.md-body li.md-task input { vertical-align: -1px; margin: 0 4px 0 0; }
+.md-body li.md-task {
+  list-style: none;
+  margin-left: -18px;
+}
+.md-body li.md-task input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  margin: 0 7px 0 0;
+  vertical-align: -2px;
+  border-radius: 3.5px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-panel);
+  cursor: default;
+}
+.md-body li.md-task input[type="checkbox"]:checked {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+.md-body li.md-task input[type="checkbox"]:checked::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 1.5px;
+  width: 4px;
+  height: 7px;
+  border: solid var(--accent-fg);
+  border-width: 0 1.75px 1.75px 0;
+  transform: rotate(45deg);
+}
 .md-body blockquote {
   margin: 6px 0;
   padding: 2px 10px;

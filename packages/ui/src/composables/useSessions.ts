@@ -1435,18 +1435,37 @@ export function useSessions(deps: SessionsDeps) {
     }
   }
 
-  async function removeSession(session: Session) {
-    if (!window.confirm(`${t('deleteSession')} «${localizeSessionTitle(session.title)}»? ${t('irreversible')}`)) return;
-    await api.deleteSession(session.id);
-    sessions.value = sessions.value.filter((item) => item.id !== session.id);
-    subagentTasks.value = subagentTasks.value.filter((task) => task.session_id !== session.id);
-    dropSessionData(session.id);
-    deps.closeTabsForSession(session.id);
-    if (sessions.value.length === 0 && deps.activeProjectRoot()) {
-      const created = await api.createSession(t('newSession'), deps.activeProjectRoot());
-      addSession(created);
+  const pendingDeleteSession = ref<Session | null>(null);
+  const deleteSessionBusy = ref(false);
+
+  function removeSession(session: Session) {
+    pendingDeleteSession.value = session;
+  }
+
+  function cancelDeleteSession() {
+    if (deleteSessionBusy.value) return;
+    pendingDeleteSession.value = null;
+  }
+
+  async function confirmDeleteSession() {
+    const session = pendingDeleteSession.value;
+    if (!session || deleteSessionBusy.value) return;
+    deleteSessionBusy.value = true;
+    try {
+      await api.deleteSession(session.id);
+      sessions.value = sessions.value.filter((item) => item.id !== session.id);
+      subagentTasks.value = subagentTasks.value.filter((task) => task.session_id !== session.id);
+      dropSessionData(session.id);
+      deps.closeTabsForSession(session.id);
+      if (sessions.value.length === 0 && deps.activeProjectRoot()) {
+        const created = await api.createSession(t('newSession'), deps.activeProjectRoot());
+        addSession(created);
+      }
+      if (sessions.value.length > 0 && !deps.hasChatTab()) await openChatTab(sessions.value[0]);
+      pendingDeleteSession.value = null;
+    } finally {
+      deleteSessionBusy.value = false;
     }
-    if (sessions.value.length > 0 && !deps.hasChatTab()) await openChatTab(sessions.value[0]);
   }
 
   async function forkMessage(sessionId: string, messageId: string) {
@@ -2086,6 +2105,10 @@ export function useSessions(deps: SessionsDeps) {
     openChatTab,
     createNewChat,
     removeSession,
+    pendingDeleteSession,
+    deleteSessionBusy,
+    confirmDeleteSession,
+    cancelDeleteSession,
     forkMessage,
     startRename,
     cancelRename,

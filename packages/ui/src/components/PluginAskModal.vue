@@ -3,7 +3,7 @@ import { t } from '../i18n/index.ts';
 import { computed, ref, watch } from 'vue';
 import { useWorkspace } from '../context';
 import { pluginAskConfirmValue } from '../pluginJobs';
-import { CatButton, CatInput, CatModal } from '../ui';
+import { CatButton, CatInput, CatModal, CatRadio } from '../ui';
 
 const workspace = useWorkspace();
 const { pendingPluginAsk, resolvePluginAsk } = workspace;
@@ -74,15 +74,19 @@ function onCancel() {
       />
 
       <div v-else-if="ask.kind === 'select'" class="plugin-ask-options" role="radiogroup" :aria-label="t('answerOptions')">
-        <label
+        <div
           v-for="option in ask.options"
           :key="option"
           class="plugin-ask-option"
           :class="{ 'is-selected': selected === option }"
         >
-          <input v-model="selected" type="radio" name="plugin-ask-option" :value="option" />
-          <span>{{ option }}</span>
-        </label>
+          <CatRadio
+            v-model="selected"
+            name="plugin-ask-option"
+            :value="option"
+            :label="option"
+          />
+        </div>
       </div>
 
       <p v-else class="plugin-ask-message">{{ t('pluginRequestsConfirmation') }}</p>
@@ -132,21 +136,13 @@ function onCancel() {
 }
 
 .plugin-ask-option {
-  display: flex;
-  align-items: center;
-  gap: 8px;
   padding: 8px 10px;
-  border: 1px solid transparent;
+  border: 1px solid var(--ds-border-subtle);
   border-radius: var(--ds-radius-md);
   background: var(--ds-bg-panel);
   color: var(--ds-text);
   font-size: var(--ds-text-base);
-  cursor: pointer;
   transition: background-color var(--ds-dur-fast) var(--ds-ease), border-color var(--ds-dur-fast) var(--ds-ease);
-}
-
-.plugin-ask-option input[type='radio'] {
-  accent-color: var(--ds-accent);
 }
 
 .plugin-ask-option:hover {
@@ -155,6 +151,6 @@ function onCancel() {
 
 .plugin-ask-option.is-selected {
   background: var(--ds-bg-active);
-  border-color: var(--ds-border-subtle);
+  border-color: var(--ds-accent-border);
 }
 </style>

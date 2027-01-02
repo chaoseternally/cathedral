@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { localizeServerMessage, t } from '../i18n/index.ts';
+import { localizeServerMessage, localizeSessionTitle, t } from '../i18n/index.ts';
 import { computed } from 'vue';
 import { useWorkspace } from '../context';
 import { usePluginHost } from '../plugins/context';
 import { BranchesModal, CommandPalette, CronModal, ProjectPickerModal, SettingsModal, TerminalPane } from '../lazy';
-import { CatIcon } from '../ui';
+import { CatButton, CatIcon, CatModal } from '../ui';
 
 const workspace = useWorkspace();
 const pluginHost = usePluginHost();
@@ -27,6 +27,10 @@ const {
   openTerminalTabs,
   terminalSlotMap,
   startLeftResize,
+  pendingDeleteSession,
+  deleteSessionBusy,
+  confirmDeleteSession,
+  cancelDeleteSession,
 } = workspace;
 
 const topbarComponent = computed(() => pluginHost.resolveComponent('builtin:topbar'));
@@ -89,6 +93,25 @@ const splitPaneComponent = computed(() => pluginHost.resolveComponent('builtin:s
     <SettingsModal v-if="settingsOpen" />
     <BranchesModal v-if="branchesOpen" />
     <CronModal v-if="cronModalOpen" />
+
+    <CatModal
+      :open="!!pendingDeleteSession"
+      :title="t('deleteSession')"
+      :subtitle="pendingDeleteSession ? localizeSessionTitle(pendingDeleteSession.title) : ''"
+      size="sm"
+      :closable="!deleteSessionBusy"
+      @close="cancelDeleteSession"
+    >
+      <p class="delete-session-copy">{{ t('irreversible') }}</p>
+      <template #footer>
+        <CatButton variant="ghost" size="sm" :disabled="deleteSessionBusy" @click="cancelDeleteSession">
+          {{ t('cancel') }}
+        </CatButton>
+        <CatButton variant="danger" size="sm" :loading="deleteSessionBusy" @click="confirmDeleteSession">
+          {{ t('delete') }}
+        </CatButton>
+      </template>
+    </CatModal>
   </div>
 </template>
 
@@ -114,6 +137,13 @@ const splitPaneComponent = computed(() => pluginHost.resolveComponent('builtin:s
 .cat-toast__icon {
   flex: none;
   color: var(--ds-warn);
+}
+
+.delete-session-copy {
+  margin: 0;
+  color: var(--ds-text-muted);
+  font-size: var(--ds-text-sm);
+  line-height: 1.5;
 }
 
 .cat-toast__text {

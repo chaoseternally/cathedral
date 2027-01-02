@@ -367,6 +367,7 @@ export const CatCallout = defineComponent({ setup: (_p, { slots }) => () => h('d
 export const CatEmptyState = defineComponent({ props: { title: { type: String, default: '' } }, setup: (p) => () => h('div', {}, p.title) });
 export const CatIcon = defineComponent({ props: { name: { type: String, default: '' }, size: { type: Number, default: 14 } }, setup: (p) => () => h('span', { class: 'cat-icon', 'data-icon': p.name }) });
 export const CatModal = defineComponent({ props: { open: { type: Boolean, default: false }, title: { type: String, default: '' }, subtitle: { type: String, default: '' } }, setup: (p, { slots }) => () => p.open ? h('div', { class: 'cat-modal-stub' }, [h('h3', {}, p.title), slots.default?.(), slots.footer?.()]) : h('div', { class: 'cat-modal-closed' }, p.title) });
+export const CatSelect = defineComponent({ props: { modelValue: { type: String, default: '' }, options: { type: Array, default: () => [] } }, setup: (p) => () => h('button', { role: 'combobox', class: 'cat-select__trigger', 'data-options': (p.options as { value: string }[]).map((o) => o.value).join(',') }, p.modelValue) });
 export const CatSwitch = defineComponent({ props: { modelValue: { type: Boolean, default: false }, label: { type: String, default: '' } }, setup: (p) => () => h('button', { class: p.label ? 'cat-switch-row' : 'cat-switch-row is-bare' }, p.label) });
 `;
 
@@ -524,9 +525,8 @@ test('SettingsPluginsTab renders an auto-generated form for declarative settings
     assert.match(html, /Mode/);
     assert.match(html, /type="password"/);
     assert.match(html, /type="number"/);
-    assert.match(html, /<select/);
-    assert.match(html, /<option value="fast"/);
-    assert.match(html, /<option value="safe"/);
+    assert.match(html, /role="combobox"/);
+    assert.match(html, />fast</);
     assert.match(html, /Base URL/);
     assert.match(html, /https:\/\/example\.test/);
     assert.match(html, /plugin-setting-save/);

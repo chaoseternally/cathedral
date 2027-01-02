@@ -147,11 +147,13 @@ export interface PluginUiComponents {
   CatButton: Component;
   CatCallout: Component;
   CatCard: Component;
+  CatCheckbox: Component;
   CatEmptyState: Component;
   CatIcon: Component;
   CatInput: Component;
   CatKbd: Component;
   CatModal: Component;
+  CatRadio: Component;
   CatSelect: Component;
   CatSkeleton: Component;
   CatSwitch: Component;
