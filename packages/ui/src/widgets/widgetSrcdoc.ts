@@ -40,13 +40,15 @@ const TOKEN_SOURCES: Record<WidgetTokenName, readonly string[]> = {
   '--font-mono': ['--font-mono', '--ds-font-mono'],
 };
 
-/** Reads the current theme from `document.documentElement` as clean tokens. */
+/** Reads the current theme from Cathedral's active app scope as clean tokens. */
 export function readThemeTokens(): Record<string, string> {
   const doc = (globalThis as { document?: Document }).document;
   if (!doc?.documentElement || typeof getComputedStyle !== 'function') return {};
+  // Theme tokens are scoped to .app (CathedralShell), not necessarily <html>.
+  const target = doc.querySelector<HTMLElement>('.app') ?? doc.documentElement;
   let style: CSSStyleDeclaration;
   try {
-    style = getComputedStyle(doc.documentElement);
+    style = getComputedStyle(target);
   } catch {
     return {};
   }
@@ -60,6 +62,10 @@ export function readThemeTokens(): Record<string, string> {
       }
     }
   }
+  const rawScheme = (style.colorScheme || style.getPropertyValue('color-scheme') || '').trim();
+  if (rawScheme === 'light' || rawScheme === 'dark' || rawScheme === 'light dark') {
+    tokens['color-scheme'] = rawScheme;
+  }
   return tokens;
 }
 
@@ -72,12 +78,19 @@ function escapeStyleValue(value: string): string {
   return value.replace(/[<}]/g, '').trim();
 }
 
+function resolveColorScheme(tokens: Record<string, string>): string {
+  const rawScheme = tokens['color-scheme'];
+  return rawScheme === 'light' || rawScheme === 'dark' || rawScheme === 'light dark'
+    ? rawScheme
+    : 'light dark';
+}
+
 function themeStyle(tokens: Record<string, string>): string {
   const declarations = Object.entries(tokens)
     .filter(([name]) => /^--[a-zA-Z0-9-_]+$/.test(name))
     .map(([name, value]) => `${name}: ${escapeStyleValue(value)};`)
     .join('\n');
-  return `:root {\n${declarations}\ncolor-scheme: light dark;\n}`;
+  return `:root {\n${declarations}\ncolor-scheme: ${resolveColorScheme(tokens)};\n}`;
 }
 
 const BASE_CSS = `
@@ -177,6 +190,11 @@ function bridgeScript(widgetId: string): string {
     '    var tokens = data.tokens || {};',
     '    Object.keys(tokens).forEach(function (key) {',
     "      if (key.indexOf('--') === 0) document.documentElement.style.setProperty(key, String(tokens[key]));",
+    "      else if (key === 'color-scheme' && (tokens[key] === 'light' || tokens[key] === 'dark' || tokens[key] === 'light dark')) {",
+    "        document.documentElement.style.setProperty('color-scheme', tokens[key]);",
+    "        var meta = document.querySelector('meta[name=\"color-scheme\"]');",
+    "        if (meta) meta.setAttribute('content', tokens[key]);",
+    '      }',
     '    });',
     '  });',
     "  window.addEventListener('error', function (event) {",
@@ -219,6 +237,7 @@ export function buildWidgetSrcdoc(
     '<head>',
     '<meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
+    `<meta name="color-scheme" content="${resolveColorScheme(tokens)}">`,
     CSP,
     '<style id="cathedral-theme">',
     themeStyle(tokens),

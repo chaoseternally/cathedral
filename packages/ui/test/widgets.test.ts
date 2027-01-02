@@ -131,6 +131,24 @@ test('readThemeTokens: no document (node) yields no tokens instead of throwing',
   assert.deepEqual(readThemeTokens(), {});
 });
 
+test('buildWidgetSrcdoc: propagates active color-scheme to iframe root and live sync', () => {
+  const light = buildWidgetSrcdoc('<p>x</p>', 'w-light', {
+    '--bg': '#ffffff',
+    '--text': '#111827',
+    'color-scheme': 'light',
+  });
+  assert.match(light, /<meta name="color-scheme" content="light">/);
+  assert.match(light, /color-scheme:\s*light;/);
+  assert.doesNotMatch(light, /:root \{[\s\S]*color-scheme:\s*light dark;/);
+  assert.match(light, /key === 'color-scheme'/);
+
+  const fallback = buildWidgetSrcdoc('<p>x</p>', 'w-fallback', {
+    'color-scheme': 'invalid; background: red',
+  });
+  assert.match(fallback, /<meta name="color-scheme" content="light dark">/);
+  assert.match(fallback, /:root \{[\s\S]*color-scheme:\s*light dark;/);
+});
+
 test('fnv1aHash is deterministic and code-sensitive', () => {
   assert.equal(fnv1aHash('<p>a</p>'), fnv1aHash('<p>a</p>'));
   assert.notEqual(fnv1aHash('<p>a</p>'), fnv1aHash('<p>b</p>'));

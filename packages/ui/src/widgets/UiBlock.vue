@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { locale, t } from '../i18n/index.ts';
-import { computed, onBeforeUnmount, onMounted, ref, toRaw, useId, useTemplateRef, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, toRaw, useTemplateRef, watch } from 'vue';
 import type { UiSource } from './parseWidgets';
 import { createUiGroup, diffUi, type UiView } from './uiStream';
 import { uiNumbers } from './uiNumbers';
 import { mountUi } from './uiRuntime';
-import { buildWidgetSrcdoc, readThemeTokens } from './widgetSrcdoc';
+import type { UiNode } from './protocol';
 
 const props = defineProps<{
   code?: string;
@@ -22,149 +22,162 @@ const decode = createUiGroup();
 const views = computed(() => decode(props.blocks ?? [
   { code: props.code ?? '', title: '', closed: true },
 ], !!props.live));
-const frame = useTemplateRef<HTMLIFrameElement>('frame');
-const widgetId = useId();
-const height = ref(48);
+const root = useTemplateRef<HTMLElement>('root');
 const failure = ref('');
 const inactive = computed(() => props.disabled || props.live || props.blocks?.some(b => !b.closed));
 
-// Only application code enters srcdoc. The parent sends validated data and patch indices.
-const srcdoc = buildWidgetSrcdoc(`<main style="display:grid;gap:12px;grid-template-columns:minmax(0,1fr)"></main><script>
-  const makeNumbers = (${uiNumbers.toString()});
-  let numbers;
-  const mount = (${mountUi.toString()});
-  const root = document.querySelector('main');
-  const appenders = [];
-  function text(parent, tag, value) {
-    const el = document.createElement(tag);
-    el.textContent = value;
-    parent.append(el);
-    return el;
+let previous: UiView[] = [];
+let appenders: Array<((children: UiNode[]) => void) | undefined> = [];
+let numbers: ReturnType<typeof uiNumbers> | undefined;
+let numbersLang = '';
+let scheduled = 0;
+
+function appendText(parent: HTMLElement, tag: 'strong' | 'div' | 'small', value: string) {
+  const el = document.createElement(tag);
+  el.textContent = value;
+  parent.append(el);
+  return el;
+}
+
+function getLabels(): Record<string, string> {
+  return {
+    choose: t('widgetChoose'),
+    on: t('widgetOn'),
+    off: t('widgetOff'),
+    search: t('widgetSearch'),
+    data: t('widgetData'),
+    empty: t('noMatches'),
+    info: t('widgetInfo'),
+    done: t('doneStatus'),
+    warn: t('widgetWarn'),
+    failure: t('errorTitle'),
+    submit: t('send'),
+    error: t('widgetError'),
+    form: t('replyForm'),
+  };
+}
+
+function render() {
+  scheduled = 0;
+  const container = root.value;
+  if (!container) return;
+  const language = locale.value;
+  if (numbersLang !== language || !numbers) {
+    numbersLang = language;
+    numbers = uiNumbers(language);
   }
-  window.addEventListener('message', event => {
-    if (event.source !== parent || event.data?.type !== 'ui:patch') return;
-    const {patches, count, initial, readOnly, inline, language, labels} = event.data;
-    if (document.documentElement.lang !== language || !numbers) {
-      document.documentElement.lang = language;
-      numbers = makeNumbers(language);
-    }
-    while (root.childElementCount > count) root.lastElementChild.remove();
-    appenders.length = count;
-    for (const {index, append, view} of patches) {
-      if (append) {
-        appenders[index](append);
+  const labels = getLabels();
+  const next = views.value;
+  const patches = diffUi(previous, next);
+  if (!patches.length && next.length === previous.length) return;
+
+  try {
+    while (container.childElementCount > next.length) container.lastElementChild?.remove();
+    appenders.length = next.length;
+    const inline = !!props.blocks;
+    const initial = toRaw(props.initial);
+    for (const patch of patches) {
+      if ('append' in patch) {
+        appenders[patch.index]?.(patch.append);
         continue;
       }
+      const { index, view } = patch;
       const section = document.createElement('section');
-      if (root.children[index]) root.children[index].replaceWith(section);
-      else root.append(section);
+      if (container.children[index]) container.children[index].replaceWith(section);
+      else container.append(section);
       appenders[index] = undefined;
-      if (view.title) text(section, 'strong', view.title);
-      if (view.error) text(section, 'div', labels.error + ' ' + view.error).setAttribute('role', 'alert');
-      if (view.note) text(section, 'small', view.note);
+      if (view.title) appendText(section, 'strong', view.title);
+      if (view.error) appendText(section, 'div', labels.error + ' ' + view.error).setAttribute('role', 'alert');
+      if (view.note) appendText(section, 'small', view.note);
       if (!view.node) continue;
       if (inline && view.node.t === 'form') {
-        if (!view.title) text(section, 'strong', view.node.title || labels.form);
+        if (!view.title) appendText(section, 'strong', view.node.title || labels.form);
         continue;
       }
       const body = document.createElement('div');
       section.append(body);
-      appenders[index] = mount(body, view.node, numbers, values => window.cathedral.reply(values), initial, readOnly || !!view.error,
-        values => parent.postMessage({type:'ui:draft', widgetId:${JSON.stringify(widgetId)}, values}, '*'), labels);
+      appenders[index] = mountUi(
+        body,
+        view.node,
+        numbers,
+        (values) => {
+          if (!inactive.value && !props.readOnly) props.onReply?.(values);
+        },
+        initial,
+        props.readOnly || !!view.error,
+        (values) => {
+          if (!props.readOnly) props.onDraft?.(values);
+        },
+        labels,
+      );
     }
-  });
-<\/script>`, widgetId, readThemeTokens());
-
-let previous: UiView[] = [];
-let ready = false;
-let scheduled = 0;
-function render() {
-  scheduled = 0;
-  const target = frame.value?.contentWindow;
-  if (!target || !ready) return;
-  const next = views.value;
-  const patches = diffUi(previous, next);
-  if (patches.length || next.length !== previous.length) {
-    target.postMessage({
-      language: locale.value, labels: {
-        choose: t('widgetChoose'),
-        on: t('widgetOn'),
-        off: t('widgetOff'),
-        search: t('widgetSearch'),
-        data: t('widgetData'),
-        empty: t('noMatches'),
-        info: t('widgetInfo'),
-        done: t('doneStatus'),
-        warn: t('widgetWarn'),
-        failure: t('errorTitle'),
-        submit: t('send'),
-        error: t('widgetError'),
-        form: t('replyForm'),
-      },
-      type: 'ui:patch', patches, count: next.length, inline: !!props.blocks,
-      initial: toRaw(props.initial), readOnly: props.readOnly,
-    }, '*');
+    failure.value = '';
+  } catch (err) {
+    failure.value = err instanceof Error ? err.message : String(err);
   }
   previous = next;
 }
 
 function schedule() {
-  if (ready && !scheduled) scheduled = requestAnimationFrame(render);
+  if (!scheduled) scheduled = requestAnimationFrame(render);
 }
+
 watch(() => [props.blocks, props.code, props.live], schedule);
 watch([locale, () => props.initial, () => props.readOnly], () => {
   previous = [];
   schedule();
 });
 
-function receive(event: MessageEvent) {
-  if (!frame.value || event.source !== frame.value.contentWindow || event.data?.widgetId !== widgetId) return;
-  const msg = event.data;
-  switch (msg.type) {
-    case 'cathedral:ready':
-      previous = [];
-      ready = true;
-      schedule();
-      break;
-    case 'cathedral:resize':
-      if (Number.isFinite(msg.height)) height.value = Math.min(760, Math.max(48, msg.height));
-      break;
-    case 'cathedral:error':
-      failure.value = String(msg.message);
-      break;
-    case 'ui:draft':
-      if (!props.readOnly) props.onDraft?.(msg.values);
-      break;
-    case 'cathedral:reply':
-      if (!inactive.value && !props.readOnly) props.onReply?.(msg.data);
-  }
-}
-
-const observer = new MutationObserver(() => {
-  frame.value?.contentWindow?.postMessage({ type: 'cathedral:theme', widgetId, tokens: readThemeTokens() }, '*');
-});
-onMounted(() => {
-  window.addEventListener('message', receive);
-  observer.observe(document.documentElement, {
-    attributes: true, attributeFilter: ['data-theme', 'data-ds-theme', 'class'],
-  });
-});
+onMounted(render);
 onBeforeUnmount(() => {
   cancelAnimationFrame(scheduled);
-  window.removeEventListener('message', receive);
-  observer.disconnect();
 });
 </script>
 
 <template>
   <div v-if="failure" role="alert">{{ t('widgetError') }} {{ failure }}</div>
-  <div v-else>
-    <iframe ref="frame" sandbox="allow-scripts" :srcdoc="srcdoc" :inert="inactive"
-      :style="{ height: height + 'px' }" :title="blocks?.[0]?.title || t('widget')" />
+  <div v-else class="ui-block-wrap">
+    <div ref="root" class="ui-block" :inert="inactive" />
     <small v-if="disabled && !live">{{ t('sendingTemporarilyUnavailable') }}</small>
   </div>
 </template>
 
 <style scoped>
-iframe { display: block; width: 100%; border: 0; }
+.ui-block-wrap {
+  min-width: 0;
+}
+
+.ui-block {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 4px 0;
+  color: var(--text);
+  font-family: var(--ds-font-sans, system-ui, sans-serif);
+  font-size: 13px;
+  line-height: 1.5;
+  /* Alias the clean widget token names directly to Cathedral's active theme. */
+  --surface: var(--bg-elev, var(--ds-bg-elev));
+  --danger: var(--err, var(--ds-err));
+  --font-sans: var(--ds-font-sans, system-ui, sans-serif);
+  --font-mono: var(--ds-font-mono, ui-monospace, monospace);
+}
+
+.ui-block :deep(.cu-scroll table) {
+  border-collapse: collapse;
+  max-width: 100%;
+  font-size: 12.5px;
+}
+
+.ui-block :deep(.cu-scroll th),
+.ui-block :deep(.cu-scroll td) {
+  border: 1px solid var(--border);
+  padding: 6px 8px;
+  text-align: left;
+}
+
+.ui-block :deep(.cu-scroll th) {
+  color: var(--text-muted);
+  font-weight: 600;
+}
 </style>

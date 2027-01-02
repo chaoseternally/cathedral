@@ -228,7 +228,8 @@ onMounted(() => {
   window.addEventListener('message', onMessage);
   if (typeof MutationObserver !== 'undefined' && document.documentElement) {
     themeObserver = new MutationObserver(syncTheme);
-    themeObserver.observe(document.documentElement, {
+    const themeRoot = document.querySelector('.app') ?? document.documentElement;
+    themeObserver.observe(themeRoot, {
       attributes: true,
       attributeFilter: ['data-theme', 'data-ds-theme', 'class'],
     });

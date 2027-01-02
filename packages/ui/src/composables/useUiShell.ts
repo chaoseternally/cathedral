@@ -99,6 +99,10 @@ export interface UiShellDeps {
 export function useUiShell(deps: UiShellDeps) {
   const initialTheme = loadStoredTheme();
   const theme = ref<AppTheme>(initialTheme);
+  if (typeof document !== 'undefined') {
+    document.documentElement.dataset.theme = initialTheme;
+    document.documentElement.dataset.dsTheme = initialTheme;
+  }
   const lastDarkTheme = ref<AppTheme>(isDarkTheme(initialTheme) ? initialTheme : loadPairedTheme('dark'));
   const lastLightTheme = ref<AppTheme>(isDarkTheme(initialTheme) ? loadPairedTheme('light') : initialTheme);
   const density = ref<AppDensity>(loadStoredDensity());
